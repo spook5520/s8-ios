@@ -67,7 +67,13 @@ jobs:
         run: bash xnu-deps/setup.sh --stage1
 
       - name: xnu-deps stage 2 (libfirehose_kernel.a, libpthread_kext.a)
-        run: bash xnu-deps/setup.sh --stage2
+        run: |
+          set -o pipefail
+          if bash xnu-deps/setup.sh --stage2 2>&1 | tee xnu-stage2.log; then exit 0; fi
+          echo "::group::xnu-deps/exporthdrs.log"
+          tail -n 200 xnu-deps/exporthdrs.log 2>/dev/null || true
+          echo "::endgroup::"
+          exit 1
 
       - name: Build kernel
         run: bash tools/make-kernel.sh -j"$(nproc)"
@@ -80,6 +86,19 @@ jobs:
           test "$(stat -c %s hakios-kernel)" -gt 1000000
           sha256sum hakios-kernel | tee hakios-kernel.sha256
           tail -5 xnu-build.log
+
+      - name: Debug logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-debug-logs
+          path: |
+            xnu-stage2.log
+            xnu-deps/exporthdrs.log
+            xnu-deps/mig-build.log
+            xnu-deps/tcsh-build.log
+            xnu-build.log
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
