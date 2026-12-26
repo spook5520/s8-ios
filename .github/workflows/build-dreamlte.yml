@@ -1,0 +1,353 @@
+# SPDX-License-Identifier: MIT-0
+# Build S8-iOS (HakiOS/Scion iOS 16.5 for Galaxy S8 dreamlte, Exynos 8895) on GitHub-hosted
+# Ubuntu runners and keep the results as workflow artifacts:
+#   kernel   -> hakios-kernel (xnu-8796.121.2 + dreamlte drivers + GPU/audio/Wi-Fi driver set)
+#   uefi     -> SILICIUM_UEFI.fd (Mu-Silicium dreamlte + HakiOS XNU-loader hook), BootShim.bin
+#   images   -> system.apfs (APFS root for SYSTEM), root.apfs (small boot volume), loader.efi
+#   bootimg  -> xnu-dreamlte.img (for BOOT)
+# Nothing of Apple's (IPSW) or Samsung's firmware is committed; the IPSW is fetched from
+# Apple's CDN by the runner and deleted after unpacking.
+name: build-s8ios
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-dreamlte.yml'
+      - 'ci/**'
+
+env:
+  THEOS: /home/runner/theos
+  IPSW_URL: https://updates.cdn-apple.com/2023SpringFCS/fullrestores/032-85130/6AB0D10A-8AF9-4F6C-8CF5-A1B315CABE88/iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw
+  IPSW_SIZE: '6165698198'
+  MU_SILICIUM_SHA: '08427148f2f344615b0106922aefdfaea6f1269c'
+  FORK_COMMIT: '745c2ea772bd141635b2f97fcaf26b14f425b140'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  kernel:
+    name: kernel (xnu-8796 dreamlte)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Disk
+        run: df -h /
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential clang lld llvm flex bison m4 perl python3 python3-venv \
+            autoconf automake libtool xz-utils git curl ca-certificates rsync zip unzip \
+            pkg-config libssl-dev libncurses-dev libbsd-dev libtinfo6 zlib1g-dev cpio gettext
+
+      - name: Theos + Linux cctools + iPhoneOS 16.5 SDK
+        run: bash ci/setup-theos.sh
+
+      - name: Configure dreamlte
+        run: |
+          set -euo pipefail
+          make dreamlte_defconfig
+          python3 tools/hakios-config.py check
+          grep -E '^(CONFIG_DEVICE|CONFIG_HAKIOS_(UFS|MALI|EXYNOS_DPU|MAX77705|S6SY761|EXYNOS_HSI2C|EXYNOS_KEYS|BRCMFMAC|BCM4361_BT|EXYNOS_PCIE|MAX98506|CS47L93|EXYNOS_ACPM|EXYNOS_CPUFREQ|EXYNOS_TMU|EXYNOS_POWEROFF))=' .config || true
+
+      - name: Fetch Scion XNU tree + drivers
+        run: |
+          set -euo pipefail
+          bash xnu/apply.sh
+          ls -la xnu-src/
+
+      - name: xnu-deps stage 1 (host tools, SDK, libdispatch/pthread sources)
+        run: bash xnu-deps/setup.sh --stage1
+
+      - name: xnu-deps stage 2 (libfirehose_kernel.a, libpthread_kext.a)
+        run: bash xnu-deps/setup.sh --stage2
+
+      - name: Build kernel
+        run: bash tools/make-kernel.sh -j"$(nproc)"
+
+      - name: Verify kernel
+        run: |
+          set -euo pipefail
+          ls -l hakios-kernel
+          file hakios-kernel || true
+          test "$(stat -c %s hakios-kernel)" -gt 1000000
+          sha256sum hakios-kernel | tee hakios-kernel.sha256
+          tail -5 xnu-build.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel
+          path: |
+            hakios-kernel
+            hakios-kernel.sha256
+            xnu-build.log
+          compression-level: 1
+          if-no-files-found: error
+
+  uefi:
+    name: uefi (Mu-Silicium dreamlte + HakiOS XNU loader hook)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Disk
+        run: df -h /
+
+      - name: Install UEFI build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential clang lld llvm nasm uuid-dev gcc-aarch64-linux-gnu \
+            python3 python3-pip python3-venv python3-git git curl ca-certificates \
+            mono-devel gettext libtinfo6 zip unzip
+
+      - name: Clone Mu-Silicium with submodules
+        run: |
+          set -euo pipefail
+          git clone https://github.com/Project-Silicium/Mu-Silicium.git Mu-Silicium
+          git -C Mu-Silicium checkout -q "$MU_SILICIUM_SHA"
+          git -C Mu-Silicium submodule update --init --recursive --jobs 4
+          git -C Mu-Silicium log --oneline -1
+          df -h /
+
+      - name: Apply HakiOS XNU-loader hook
+        run: |
+          set -euo pipefail
+          python3 ci/apply-hakios-uefi.py Mu-Silicium
+          grep -n "XnuLoader" Mu-Silicium/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c Mu-Silicium/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf
+          grep -n "PAYLOAD_BASE" Mu-Silicium/BootShim/BootShim.S | head -5
+
+      - name: Python requirements + nasm extdep
+        run: |
+          set -euo pipefail
+          python3 -m pip install --break-system-packages --quiet -r Mu-Silicium/pip-requirements.txt
+          D=Mu-Silicium/Mu_Basecore/BaseTools/Bin/mu_nasm_extdep
+          mkdir -p "$D/Linux-x86-64"
+          echo 'version: 20016.1.1' > "$D/extdep_state.yaml"
+          ln -sf /usr/bin/nasm "$D/Linux-x86-64/nasm"
+          ln -sf /usr/bin/ndisasm "$D/Linux-x86-64/ndisasm"
+          ls -la "$D" "$D/Linux-x86-64"
+
+      - name: Build SILICIUM_UEFI.fd (dreamlte RELEASE)
+        env:
+          CLANGPDB_AARCH64_PREFIX: aarch64-linux-gnu-
+        run: |
+          set -euo pipefail
+          cd Mu-Silicium
+          python3 build_uefi.py -d dreamlte -r RELEASE -c 2>&1 | tee ../uefi-build.log
+          test -f Build/dreamltePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd
+          find Build -name '*.fd' -exec ls -l {} + | tee ../uefi-fd-list.txt
+
+      - name: Build BootShim.bin (with PAYLOAD_BASE for the XNUP payload)
+        run: |
+          set -euo pipefail
+          cd Mu-Silicium
+          rm -f BootShim/BootShim.elf BootShim/BootShim.bin
+          make -C BootShim REQUIRES_KERNEL_HEADER=1 FD_BASE=0xC9000000 FD_SIZE=0x200000 \
+            'CFLAGS=--target=aarch64-linux-gnu -DPAYLOAD_BASE=0xF0000000'
+          ls -l BootShim/BootShim.elf BootShim/BootShim.bin
+
+      - name: Collect UEFI artifacts
+        run: |
+          set -euo pipefail
+          FD="Mu-Silicium/Build/dreamltePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd"
+          test -f "$FD"
+          mkdir -p dist/uefi
+          cp "$FD" dist/uefi/SILICIUM_UEFI.fd
+          cp Mu-Silicium/BootShim/BootShim.bin dist/uefi/BootShim.bin
+          cp Mu-Silicium/Resources/Scripts/mkbootimg.py dist/uefi/mkbootimg.py
+          cp Mu-Silicium/Resources/ramdisk dist/uefi/ramdisk
+          cp uefi-build.log uefi-fd-list.txt dist/uefi/
+          test "$(stat -c %s dist/uefi/SILICIUM_UEFI.fd)" -eq 2097152
+          test "$(stat -c %s dist/uefi/BootShim.bin)" -gt 64
+          (cd dist/uefi && sha256sum * | tee SHA256SUMS)
+          ls -l dist/uefi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uefi
+          path: dist/uefi/
+          compression-level: 9
+          if-no-files-found: error
+
+  images:
+    name: images (IPSW -> unpack -> loader + root.apfs + system.apfs, GL=1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Disk
+        run: df -h /
+
+      - name: Install image build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential clang lld llvm lzfse 7zip zip unzip rsync patch git curl ca-certificates \
+            flex bison m4 perl autoconf automake libtool pkg-config \
+            python3 python3-venv python3-pip \
+            meson ninja-build xz-utils libssl-dev libncurses-dev libbsd-dev libtinfo6 zlib1g-dev gettext
+          command -v 7z >/dev/null || sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
+          command -v 7z
+          7z 2>&1 | head -2 || true
+
+      - name: Theos + Linux cctools + iPhoneOS 16.5 SDK + LLVM tools
+        run: bash ci/setup-theos.sh
+
+      - name: Check loader/build tools
+        run: |
+          set -euo pipefail
+          for t in clang lld-link llvm-ar llvm-ranlib llvm-strip llvm-nm llvm-size lzfse 7z meson ninja patch; do
+            command -v "$t" || { echo "missing tool: $t"; ls /usr/lib/llvm-*/bin 2>/dev/null | head -30; exit 1; }
+          done
+
+      - name: Download iOS 16.5 (20F66) iPhone10,3 IPSW from Apple CDN
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ipsw"
+          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/ipsw/iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw" "$IPSW_URL"
+          got=$(stat -c %s "$RUNNER_TEMP/ipsw/iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw")
+          echo "ipsw size $got"
+          test "$got" = "$IPSW_SIZE"
+          df -h /
+
+      - name: Unpack Darwin userland 16.5 out of the IPSW
+        run: |
+          set -euo pipefail
+          bash sysimage/unpack.sh "$RUNNER_TEMP/ipsw/iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw"
+          rm -rf "$RUNNER_TEMP/ipsw"
+          ls -la sysimage | head -40
+          df -h /
+
+      - name: xnu-deps stage 1 (host cctools links, SDK tree, unzbm)
+        run: bash xnu-deps/setup.sh --stage1
+
+      - name: Loader identity (iPhone X device tree from the IPSW)
+        run: |
+          set -euo pipefail
+          bash xnuloader/mkidentity.sh sysimage/DeviceTree.d22ap.im4p
+          ls -l xnuloader/identity.h
+
+      - name: Build XNU loader.efi
+        run: |
+          set -euo pipefail
+          mkdir -p _splash
+          curl -fsSL --retry 3 -o _splash/scion_splash.h \
+            "https://raw.githubusercontent.com/Scion-Project/xnu/$FORK_COMMIT/osfmk/console/scion_splash.h"
+          ls -l _splash/scion_splash.h
+          SCION_SPLASH_DIR="$PWD/_splash" bash xnuloader/build.sh
+          ls -l xnuloader/loader.efi
+
+      - name: Build root.apfs + system.apfs from source (ALONE, rc.launchd, REST, GL=1 Mesa/Panfrost)
+        run: |
+          set -o pipefail
+          cd userland
+          ALONE=1 RC=rc.launchd REST=1 GL=1 bash ./build.sh 2>&1 | tee ../userland-build.log
+          grep -q 'mk-mesa.sh: Mesa 25.0.7' ../userland-build.log
+          test -f root/lib/libOSMesa.8.dylib
+          test -f root/lib/libhakios.gl.dylib
+          test -f root.apfs
+          test -f system.apfs
+          ls -l root.apfs system.apfs root/lib/libOSMesa.8.dylib root/lib/libhakios.gl.dylib
+          du -sh root system.apfs root.apfs
+
+      - name: Verify images
+        run: |
+          set -euo pipefail
+          {
+            echo "== artifacts"
+            ls -l userland/system.apfs userland/root.apfs xnuloader/loader.efi
+            sha256sum userland/system.apfs userland/root.apfs xnuloader/loader.efi
+            echo "== mesa in root.apfs tree"
+            ls -l userland/root/lib/libOSMesa.8.dylib userland/root/lib/libhakios.gl.dylib
+            du -sh sysimage userland/root userland/system.apfs
+          } | tee images-info.txt
+          mkdir -p dist/images
+          cp userland/root.apfs dist/images/root.apfs
+          cp xnuloader/loader.efi dist/images/loader.efi
+          cp userland-build.log images-info.txt dist/images/
+          ls -l dist/images
+
+      - name: Free disk before upload
+        run: |
+          rm -rf sysimage xnu-deps/build/mesa xnu-deps/build/brcmfmac _splash || true
+          df -h /
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: system-apfs
+          path: userland/system.apfs
+          compression-level: 0
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: images
+          path: dist/images/
+          compression-level: 6
+          if-no-files-found: error
+
+  bootimg:
+    name: boot image (mkimage dreamlte)
+    needs: [kernel, uefi, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: art
+
+      - name: Lay out the parts
+        run: |
+          set -euo pipefail
+          ls -lR art | head -80
+          cp art/kernel/hakios-kernel ./hakios-kernel
+          cp art/images/loader.efi xnuloader/loader.efi
+          cp art/images/root.apfs userland/root.apfs
+          mkdir -p devices/dreamlte/prebuilt
+          cp art/uefi/SILICIUM_UEFI.fd devices/dreamlte/prebuilt/SILICIUM_UEFI.fd
+          cp art/uefi/BootShim.bin devices/dreamlte/prebuilt/BootShim.bin
+          cp art/uefi/mkbootimg.py devices/dreamlte/prebuilt/mkbootimg.py
+          cp art/uefi/ramdisk devices/dreamlte/prebuilt/ramdisk
+          test "$(stat -c %s devices/dreamlte/prebuilt/SILICIUM_UEFI.fd)" -eq 2097152
+          ls -l hakios-kernel xnuloader/loader.efi userland/root.apfs devices/dreamlte/prebuilt
+
+      - name: Pack xnu-dreamlte.img
+        run: |
+          set -euo pipefail
+          make dreamlte_defconfig
+          ARGS="gpu=1 system_apfs=ufs_SYSTEM var_hfs=ufs_USERDATA_data ufs_write=1 max77705=1"
+          echo "$ARGS" > boot-args.txt
+          bash devices/dreamlte/mkimage.sh -s 0 \
+            -k hakios-kernel -r userland/root.apfs -l xnuloader/loader.efi \
+            -o xnu-dreamlte.img $ARGS 2>&1 | tee mkimage.log
+          ls -l xnu-dreamlte.img
+          size=$(stat -c %s xnu-dreamlte.img)
+          echo "boot image size: $size bytes"
+          test "$size" -le 41943040 || { echo "xnu-dreamlte.img is larger than the 41,943,040-byte BOOT partition (sda7)"; exit 1; }
+          sha256sum xnu-dreamlte.img | tee xnu-dreamlte.img.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootimg
+          path: |
+            xnu-dreamlte.img
+            xnu-dreamlte.img.sha256
+            boot-args.txt
+            mkimage.log
+          compression-level: 1
+          if-no-files-found: error
