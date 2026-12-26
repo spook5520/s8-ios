@@ -268,6 +268,9 @@ jobs:
           SCION_SPLASH_DIR="$PWD/_splash" bash xnuloader/build.sh
           ls -l xnuloader/loader.efi
 
+      - name: Fetch S8 BCM4361 B0 Wi-Fi / Bluetooth firmware (fw-wifi, fw-bt)
+        run: bash ci/fetch-fw.sh
+
       - name: Build root.apfs + system.apfs from source (ALONE, rc.launchd, REST, GL=1 Mesa/Panfrost)
         run: |
           set -o pipefail
@@ -279,6 +282,13 @@ jobs:
           if [ -L root/lib/libhakios.gl.dylib ]; then test -f big/lib/libhakios.gl.dylib; else test -f root/lib/libhakios.gl.dylib; fi
           test -f root.apfs
           test -f system.apfs
+          # S8 BCM4361 B0 firmware packed into the small image's /fw (Wi-Fi and Bluetooth boot args)
+          ls -l root/fw
+          test -f root/fw/brcmfmac4361b0-pcie.bin
+          test -f root/fw/brcmfmac4361b0-pcie.clm_blob
+          test -f root/fw/bcm4361B0_murata.hcd
+          test -f root/fw/bcm4361B0_semco.hcd
+          ls root/fw/nvram.txt_*_b0 >/dev/null
           ls -l root.apfs system.apfs root/lib/libOSMesa.8.dylib root/lib/libhakios.gl.dylib
           du -sh root system.apfs root.apfs
 
@@ -291,6 +301,9 @@ jobs:
             sha256sum userland/system.apfs userland/root.apfs xnuloader/loader.efi
             echo "== mesa in root.apfs tree"
             ls -l userland/root/lib/libOSMesa.8.dylib userland/root/lib/libhakios.gl.dylib
+            echo "== fw in root.apfs tree"
+            ls -l userland/root/fw
+            python3 tools/apfs/apfs.py ls userland/root.apfs /fw || true
             du -sh sysimage userland/root userland/system.apfs
           } | tee images-info.txt
           mkdir -p dist/images
