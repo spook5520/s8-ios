@@ -255,8 +255,9 @@ jobs:
           cd userland
           ALONE=1 RC=rc.launchd REST=1 GL=1 bash ./build.sh 2>&1 | tee ../userland-build.log
           grep -q 'mk-mesa.sh: Mesa 25.0.7' ../userland-build.log
-          test -f root/lib/libOSMesa.8.dylib
-          test -f root/lib/libhakios.gl.dylib
+          # libraries over 4 MB are moved to the system image (big/) and linked into root/lib
+          if [ -L root/lib/libOSMesa.8.dylib ]; then test -f big/lib/libOSMesa.8.dylib; else test -f root/lib/libOSMesa.8.dylib; fi
+          if [ -L root/lib/libhakios.gl.dylib ]; then test -f big/lib/libhakios.gl.dylib; else test -f root/lib/libhakios.gl.dylib; fi
           test -f root.apfs
           test -f system.apfs
           ls -l root.apfs system.apfs root/lib/libOSMesa.8.dylib root/lib/libhakios.gl.dylib
