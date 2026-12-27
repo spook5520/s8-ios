@@ -24,7 +24,7 @@ The device and what it takes are set in the environment:
   frankel: SHIM, BOOT_CMDLINE (scion.fb=... and the like, for the shim), MKBOOTIMG, AVBTOOL, AVB_KEY,
            AVB_PARTITION_SIZE, OS_VERSION, OS_PATCH_LEVEL; --kernel-only writes the arm64 Image alone (QEMU's -kernel)
 """
-import argparse, gzip, os, struct, subprocess, sys
+import argparse, gzip, hashlib, os, struct, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MU = os.path.join(HERE, 'Mu-Silicium')
@@ -38,7 +38,7 @@ DEVICES = {
     # (... and the arm64 header's image size made the whole image's, the payload's included: a boot loader that puts
     # the device tree or anything else past the image it was told of would otherwise put it over the payload)
     'starlte': dict(fd_base=0x8F000000, gzip=False, append_dtb=False, dtb_arg=False, header_size=True),
-    'dreamlte': dict(fd_base=0xC9000000, gzip=False, append_dtb=False, dtb_arg=False, header_size=True),
+    'dreamlte': dict(fd_base=0xC9000000, gzip=False, append_dtb=False, dtb_arg=False, header_size=True, samsung_v0=True),
     # (no UEFI: the shim is the SoC repository's, socs/lga, and starts the loader itself)
     'frankel': dict(fd_base=0, shim=os.path.join('socs', 'lga', 'shim', 'shim.bin')),
 }
@@ -123,6 +123,38 @@ def shim_image():
                                  '--partition_size', str(part), '--key', key, '--algorithm', 'SHA256_RSA2048'])
     print(f'{args.output}: {os.path.getsize(args.output)} bytes (boot image v4 of {size}, AVB footer, test key {key})')
 
+def samsung_boot_image(out, kernel, parts, page=0x800):
+    """Samsung Exynos S-Boot v0 boot image for dreamlte.
+
+    S-Boot on the S8 takes the device tree from the boot image (the phone has no dtb partition) and parses the
+    stock header: page size, addresses, name and the fields past extra_cmdline.  So the stock BOOT's header page
+    and DTBH section (saved once from the phone's stock firmware in devices/<target>/prebuilt) are reused, with
+    the kernel and ramdisk sizes patched and SEANDROIDENFORCE appended at the end -- the same shape as the stock
+    image and the Floppikrob dreamlte port's s8-ios boot image.
+    """
+    pre = os.path.join(HERE, 'devices', TARGET, 'prebuilt')
+    hdr = bytearray(open(os.path.join(pre, 'boot-header.bin'), 'rb').read())
+    dt  = open(os.path.join(pre, 'dreamlte.dt'), 'rb').read()
+    ramdisk = open(parts['ramdisk'], 'rb').read()
+    assert hdr[:8] == b'ANDROID!' and len(hdr) == page, 'bad boot-header.bin'
+    assert struct.unpack_from('<I', hdr, 36)[0] == page, 'boot-header.bin: page size'
+    assert struct.unpack_from('<I', hdr, 40)[0] == len(dt), 'boot-header.bin: dt_size does not match dreamlte.dt'
+    struct.pack_into('<I', hdr, 8, len(kernel))
+    struct.pack_into('<I', hdr, 16, len(ramdisk))
+    struct.pack_into('<I', hdr, 24, 0)        # no second stage
+    hdr[0x40:0x240] = b'\0' * 0x200           # cmdline: the boot args travel in the XNUP payload (mkpayload.py)
+    hdr[0x260:0x660] = b'\0' * 0x400          # extra cmdline
+    sha = hashlib.sha1()
+    for b in (kernel, ramdisk, b'', dt):
+        sha.update(b)
+        sha.update(struct.pack('<I', len(b)))
+    hdr[0x240:0x260] = sha.digest() + b'\0' * 12
+    data = bytearray(hdr)
+    for b in (kernel, ramdisk, dt):
+        data += b + b'\0' * (-len(b) % page)
+    data += b'SEANDROIDENFORCE'
+    open(out, 'wb').write(data)
+
 if DEV.get('shim'):
     shim_image()
     sys.exit(0)
@@ -169,6 +201,11 @@ if args.payload:
     blob += data
     blob += b'\0' * (-len(blob) % 16)
     print(f'payload: {len(data)} bytes, bytesum={sum(data) & 0xffffffff:08x}')
+
+if DEV.get('samsung_v0'):
+    samsung_boot_image(args.output, blob, parts)
+    print(f'{args.output}: {os.path.getsize(args.output)} bytes (Samsung v0 boot image: shim {len(shim)}, kernel {len(blob)}; stock header + DTBH, SEANDROIDENFORCE)')
+    sys.exit(0)
 
 if os.environ.get('DTB'): parts['dtb'] = os.environ['DTB']
 dtb = open(parts['dtb'], 'rb').read() if 'dtb' in parts else b''
