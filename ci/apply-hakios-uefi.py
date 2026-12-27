@@ -124,11 +124,11 @@ def bootshim_s(s):
         "  /* HakiOS dreamlte diagnostics: whole screen solid green = the boot shim is running */\n"
         "  movz  x7, #0xCC00, lsl #16\n"
         "  movz  w8, #0xFF00\n"
-        "  movz  x9, #0x43, lsl #12\n"
-        "  movk  x9, #0x0100, lsl #16\n"
+        "  movz  x9, #0x10, lsl #16\n"
+        "  movk  x9, #0x4300\n"
         "_PaintStartLoop:\n"
         "  stp   x8, x8, [x7], #16\n"
-        "  subs  x9, x9, #16\n"
+        "  subs  x9, x9, #1\n"
         "  b.ne  _PaintStartLoop\n",
         1,
     )
@@ -162,11 +162,11 @@ def bootshim_s(s):
         "  movz  x7, #0xCC00, lsl #16\n"
         "  movz  w8, #0xFFFF\n"
         "  movk  w8, #0x00FF, lsl #16\n"
-        "  movz  x9, #0x43, lsl #12\n"
-        "  movk  x9, #0x0100, lsl #16\n"
+        "  movz  x9, #0x10, lsl #16\n"
+        "  movk  x9, #0x4300\n"
         "_PaintJumpLoop:\n"
         "  stp   x8, x8, [x7], #16\n"
-        "  subs  x9, x9, #16\n"
+        "  subs  x9, x9, #1\n"
         "  b.ne  _PaintJumpLoop\n"
     )
     return s.replace(needle, needle + block, 1)
