@@ -178,6 +178,60 @@ def bootshim_s(s):
     return s.replace(needle, needle + block, 1)
 
 
+def _paint_asm(color, n):
+    """Whole-screen solid paint (1440x2960 at 0xCC000000) in raw AArch64 asm; clobbers x7, x8, x9 only."""
+    lo = color & 0xFFFF
+    hi = (color >> 16) & 0xFFFF
+    lines = [
+        "  /* HakiOS dreamlte SEC-entry checkpoint %d: solid 0x%06X */" % (n, color),
+        "  movz  x7, #0xCC00, lsl #16",
+        "  movz  w8, #0x%X" % lo,
+    ]
+    if hi:
+        lines.append("  movk  w8, #0x%X, lsl #16" % hi)
+    lines += [
+        "  movz  x9, #0x10, lsl #16",
+        "  movk  x9, #0x4300",
+        "_HkPaint%d:" % n,
+        "  stp   x8, x8, [x7], #16",
+        "  subs  x9, x9, #1",
+        "  b.ne  _HkPaint%d" % n,
+    ]
+    return "\n".join(lines) + "\n\n"
+
+
+def entry_s(s):
+    """Paint a colour at every step of _ModuleEntryPoint (before the C SecEntry runs)."""
+    if "_HkPaint" in s:
+        return s
+
+    def must(old, new):
+        nonlocal s
+        if old not in s:
+            raise SystemExit("ModuleEntryPoint.S: pattern not found: %r" % old)
+        s = s.replace(old, new, 1)
+
+    # 1. blue: the FD entry at 0xC9000000 was fetched and _ModuleEntryPoint runs
+    must("ASM_FUNC (_ModuleEntryPoint)\n",
+         "ASM_FUNC (_ModuleEntryPoint)\n" + _paint_asm(0x0000FF, 1))
+    # 2. cyan: PlatformAssemblyInitialize returned
+    must("  bl    ASM_PFX (PlatformAssemblyInitialize)\n\n",
+         "  bl    ASM_PFX (PlatformAssemblyInitialize)\n\n" + _paint_asm(0x00FFFF, 2))
+    # 3. magenta: the SPAN write to SCTLR_EL1 went through (no EL2 trap)
+    must("2:nop\n\n  // Enable Floating Point\n",
+         "2:nop\n\n" + _paint_asm(0xFF00FF, 3) + "  // Enable Floating Point\n")
+    # 4. yellow: ArmEnableVFP returned (CPACR_EL1 write went through)
+    must("  bl    ASM_PFX (ArmEnableVFP)\n\n",
+         "  bl    ASM_PFX (ArmEnableVFP)\n\n" + _paint_asm(0xFFFF00, 4))
+    # 5. orange: MainEntryPoint reached (SetupExceptionLevel1/2 returned)
+    must("ASM_PFX (MainEntryPoint):\n",
+         "ASM_PFX (MainEntryPoint):\n" + _paint_asm(0xFF8000, 5))
+    # 6. white: stack cleared, about to call SecEntry
+    must("  // Set Jump Location\n",
+         _paint_asm(0xFFFFFF, 6) + "  // Set Jump Location\n")
+    return s
+
+
 def sec_c(s):
     s = s.replace("Project Silicium for %a %a\\n", "HakiOS UEFI (Mu-Silicium) for %a %a\\n")
     if "PaintScreen" in s:
@@ -234,6 +288,18 @@ def sec_c(s):
         a4 + "    PaintScreen (0x00FF0000);  // HakiOS: solid red/blue = LoadDxeCoreFromFv failed\n",
         1,
     )
+
+    # SecEntry reached (violet), before the cache maintenance runs
+    a5 = "VOID\nSecEntry (VOID)\n{\n  // Disable Data Cache\n  ArmDisableDataCache ();\n"
+    if a5 not in s:
+        raise SystemExit("Sec.c: SecEntry head not found")
+    s = s.replace(
+        a5,
+        "VOID\nSecEntry (VOID)\n{\n"
+        "  PaintScreen (0x008000FF);  // HakiOS: solid violet = SecEntry reached (before cache maintenance)\n\n"
+        "  // Disable Data Cache\n  ArmDisableDataCache ();\n",
+        1,
+    )
     return s
 
 
@@ -257,6 +323,7 @@ def main():
     edit(os.path.join(bm, "BootManagerLib.inf"), bootmanager_inf)
     edit(os.path.join(root, "BootShim/BootShim.S"), bootshim_s)
     edit(os.path.join(root, "Silicon/Silicium/SiliciumPkg/Sec/Sec.c"), sec_c)
+    edit(os.path.join(root, "Silicon/Silicium/SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S"), entry_s)
     edit(os.path.join(root, "Silicon/Silicium/SiliciumPkg/SiliciumPkg.dsc.inc"), dsc_inc)
     # sanity: the pieces are in place
     checks = [
@@ -264,7 +331,9 @@ def main():
                                              "XnuPaintScreen (0x00FF0000)", "XnuPaintScreen (0x00FF8000)")),
         (os.path.join(root, "Silicon/Silicium/SiliciumPkg/Sec/Sec.c"),
          ("PaintScreen (0x00008000)", "PaintScreen (0x00808080)", "PaintScreen (0x00404040)",
-          "PaintScreen (0x00FF00FF)")),
+          "PaintScreen (0x00FF00FF)", "PaintScreen (0x008000FF)")),
+        (os.path.join(root, "Silicon/Silicium/SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S"),
+         ("_HkPaint1:", "_HkPaint2:", "_HkPaint3:", "_HkPaint4:", "_HkPaint5:", "_HkPaint6:")),
         (os.path.join(root, "BootShim/BootShim.S"), ("_PaintStartLoop", "_PaintJumpLoop", "_PayloadLoop")),
     ]
     for path, needles in checks:
