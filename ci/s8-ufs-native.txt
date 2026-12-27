@@ -1,0 +1,1 @@
+Trigger build-s8ios for the s8-ufs-native branch (exynos8895 native UFS probe).

@@ -305,6 +305,11 @@ extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
  */
 #define UFSHC_S9_MEM_PA     EXYNOS9810_MEM_UFS_PA
 #define UFSHC_S9_MEM_BYTES  EXYNOS9810_MEM_SIZE(UFS)
+/* Exynos 8895 (Galaxy S8 dreamlte): 4 MiB DMA carve in the low bank, below
+ * UFS_PROBE_DMA (0x8f0000000) and outside XNU's 0x880000000..0x900000000
+ * window. S-Boot loads the initrd at 0x89000000 and the FDT at 0x8a000000. */
+#define UFSHC_S8_MEM_PA     0x90000000ULL
+#define UFSHC_S8_MEM_BYTES  (4u << 20)
 
 struct ufshc_soc {
 	const char *name;
@@ -374,6 +379,20 @@ static const struct ufshc_soc hc_socs[] = {
 		 * one at a time, and more slots gain nothing: this flash peaks near 460 MB/s. ufs_native_slots=1 goes back.
 		 */
 		.default_slots = 4, .cnr = true,
+		.look = exynos_look, .adopt = exynos_adopt, .nexus = exynos_nexus, .give_back = exynos_give_back,
+	},
+	{
+		/* Exynos 8895 (Galaxy S8 dreamlte): the UFS host register map is the
+		 * same as the 9810's (EXYNOS_UFS_HCI_PA 0x11120000, VS 0x11121100,
+		 * UNIPRO 0x11110000, PMA 0x11124000, SYSREG_COH 0x11020700 bits
+		 * 0x300); shim/dreamlte/ufs_probe.c already drives it read-only with
+		 * 12-entry PRDTs, 4 KiB per entry and the vendor nexus bit. */
+		.name = "exynos8895", .pa = UFSHC_EXY_HCI, .size = 0x200, .vs_pa = UFSHC_EXY_VS, .vs_size = 0x200,
+		.prdt_bytes = true, .prd_entry = 128, .prd_max = 4096, .rsp_offset = 1024, .rsp_length = 1024,
+		.prdt_offset = 2048, .clear_with_ones = true, .dma32 = true, .slot_buffer = 256u << 10,
+		.default_step = 5, .dma_lo = 0x80000000ULL, .dma_hi = 0x100000000ULL,
+		.carve_pa = UFSHC_S8_MEM_PA, .carve_size = UFSHC_S8_MEM_BYTES, .carve_wc = 512u << 10,
+		.default_slots = 1, .cnr = true,
 		.look = exynos_look, .adopt = exynos_adopt, .nexus = exynos_nexus, .give_back = exynos_give_back,
 	},
 	/*
@@ -3139,7 +3158,7 @@ ufshc_own_probe(void)
 	char name[32] = "pci";
 
 	PE_parse_boot_argn("ufs_native", &mode, sizeof(mode));
-	/* ufs_native_soc=NAME: the controller own mode takes: pci (QEMU's, the default), sm7325, exynos9810, lga (the Pixel 10's, read only), lga-qemu */
+	/* ufs_native_soc=NAME: the controller own mode takes: pci (QEMU's, the default), sm7325, exynos8895, exynos9810, lga (the Pixel 10's, read only), lga-qemu */
 	(void)PE_parse_boot_arg_str("ufs_native_soc", name, sizeof(name));
 	return hc_own_probe(name, mode, 0);
 }
@@ -3288,7 +3307,7 @@ hc_own_probe(const char *name, uint32_t mode, uint32_t step)
 	}
 	if (hc_soc == NULL) {
 		hc_soc = SOC_SHARED;
-		hc_say("ufs: own: ufs_native_soc=%s: no such controller (pci, sm7325, exynos9810, lga, lga-qemu)\n", name);
+		hc_say("ufs: own: ufs_native_soc=%s: no such controller (pci, sm7325, exynos8895, exynos9810, lga, lga-qemu)\n", name);
 		return false;
 	}
 	hc_slot_buffer = hc_soc->slot_buffer;
