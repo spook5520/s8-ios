@@ -372,6 +372,43 @@ clean_dcache(uint64_t start, uint64_t end)
 	__asm__ volatile ("dsb sy");
 }
 
+static int pa_translates(uint64_t pa);
+
+/*
+ * fix26: a UEFI memory-map descriptor can cover RAM the firmware's page tables do not map (fix25's fault: dc cvac
+ * on 0xc9240000, just past the mapped UEFI stack, from the descriptor of a BootServices region). Every 4 KiB page
+ * is probed with AT S1E1W first, and only the mapped ones are cleaned.
+ */
+static void
+clean_dcache_mapped(uint64_t start, uint64_t end)
+{
+	uint64_t a = start & ~0xFFFULL;
+
+	for (; a < end; a += 0x1000) {
+		if (pa_translates(a)) {
+			uint64_t lo = a < start ? start : a;
+			uint64_t hi = a + 0x1000 < end ? a + 0x1000 : end;
+
+			clean_dcache(lo, hi);
+		}
+	}
+}
+
+static void
+flush_dcache_mapped(uint64_t start, uint64_t end)
+{
+	uint64_t a = start & ~0xFFFULL;
+
+	for (; a < end; a += 0x1000) {
+		if (pa_translates(a)) {
+			uint64_t lo = a < start ? start : a;
+			uint64_t hi = a + 0x1000 < end ? a + 0x1000 : end;
+
+			flush_dcache(lo, hi);
+		}
+	}
+}
+
 #include "log.c"
 #include "devicetree.c"
 #include "platform.h"
@@ -2099,13 +2136,13 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 					continue;
 				}
 				if ((d->type >= 1 && d->type <= 6) || d->type == 9 || d->type == 10) {
-					clean_dcache(d->phys_start, d->phys_start + (d->pages << 12));
+					clean_dcache_mapped(d->phys_start, d->phys_start + (d->pages << 12));
 				}
 			}
 		}
 		uint64_t sp_now = (uint64_t)(uintptr_t)__builtin_frame_address(0);
-		clean_dcache(sp_now - 0x2000, sp_now + 0x2000);
-		flush_dcache(phys_base, top);
+		clean_dcache_mapped(sp_now - 0x2000, sp_now + 0x2000);
+		flush_dcache_mapped(phys_base, top);
 		if (checkpoint == CHECKPOINT_SELFTEST) {
 			/* Do not enter the kernel at all: exercise only the return path. */
 			jump_to_kernel((uint64_t)(uintptr_t)&loader_return_stub, 0);
