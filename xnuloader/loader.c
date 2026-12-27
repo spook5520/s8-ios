@@ -246,7 +246,6 @@ diag_start(void)
 	volatile uint32_t *h0 = (volatile uint32_t *)(uintptr_t)DIAG_BASE;
 	volatile uint32_t *h1 = (volatile uint32_t *)(uintptr_t)(DIAG_BASE + 0x4000);
 	volatile uint8_t *d0 = (volatile uint8_t *)(uintptr_t)(DIAG_BASE + 12);
-	volatile uint8_t *d1 = (volatile uint8_t *)(uintptr_t)(DIAG_BASE + 0x4000 + 12);
 	static const char hdr[] = "====0.000000\n";
 
 	if (diag_on) {
@@ -258,11 +257,9 @@ diag_start(void)
 	diag_len = 0;
 	for (unsigned i = 0; i < sizeof(hdr) - 1; i++) {
 		d0[diag_len] = (uint8_t)hdr[i];
-		d1[diag_len] = (uint8_t)hdr[i];
 		diag_len++;
 	}
 	h0[2] = diag_len;
-	h1[2] = diag_len;
 	diag_on = 1;
 	diag_flush_all();
 }
@@ -270,22 +267,67 @@ diag_start(void)
 static void
 diag_put_char(char c)
 {
-	uint64_t a0, a1;
+	uint64_t a0;
 
 	if (!diag_on || diag_len >= DIAG_MAX) {
 		return;
 	}
 	((volatile uint8_t *)(uintptr_t)(DIAG_BASE + 12))[diag_len] = (uint8_t)c;
-	((volatile uint8_t *)(uintptr_t)(DIAG_BASE + 0x4000 + 12))[diag_len] = (uint8_t)c;
 	diag_len++;
 	((volatile uint32_t *)(uintptr_t)DIAG_BASE)[2] = diag_len;
-	((volatile uint32_t *)(uintptr_t)(DIAG_BASE + 0x4000))[2] = diag_len;
 	a0 = (DIAG_BASE + 12 + diag_len - 1) & ~63ULL;
-	a1 = (DIAG_BASE + 0x4000 + 12 + diag_len - 1) & ~63ULL;
 	__asm__ volatile ("dc cvac, %0" : : "r" (DIAG_BASE) : "memory");
-	__asm__ volatile ("dc cvac, %0" : : "r" (DIAG_BASE + 0x4000) : "memory");
 	__asm__ volatile ("dc cvac, %0" : : "r" (a0) : "memory");
-	__asm__ volatile ("dc cvac, %0" : : "r" (a1) : "memory");
+	__asm__ volatile ("dsb sy" : : : "memory");
+}
+
+/*
+ * fix54: the kernel's log once the kernel is back (it hands over its whole linearised log: every kprintf, the
+ * panic text, the message buffer and the panic buffer), into the second pstore record at 0x92004000 -- the
+ * loader's own stays in the first. fix53 returned to the loader after ~25 s with 95121 bytes of kernel log
+ * and the record never got out: the console echo of it (echo_kernel_log) blocked for minutes on this phone.
+ * The record keeps the head of the log and its end (where the last words before the return are).
+ */
+static void
+diag_klog_dump(const char *klog, uint64_t len)
+{
+	volatile uint32_t *h = (volatile uint32_t *)(uintptr_t)(DIAG_BASE + 0x4000);
+	volatile uint8_t *d = (volatile uint8_t *)(uintptr_t)(DIAG_BASE + 0x4000 + 12);
+	static const char hdr[] = "====0.000000\n", cut[] = "\n[...]\n";
+	uint64_t n = 0, a, end = DIAG_BASE + 0x4000 + 12 + DIAG_MAX;
+
+	if (klog == NULL || len == 0 || len > (1ULL << 20)) {
+		return;
+	}
+	h[0] = 0;
+	for (unsigned i = 0; i < sizeof(hdr) - 1; i++) {
+		d[n++] = (uint8_t)hdr[i];
+	}
+	if (len <= DIAG_MAX - (sizeof(hdr) - 1)) {
+		for (uint64_t i = 0; i < len; i++) {
+			d[n++] = (uint8_t)klog[i];
+		}
+	} else {
+		uint64_t head = 8000, tail = DIAG_MAX - (sizeof(hdr) - 1) - head - (sizeof(cut) - 1);
+
+		for (uint64_t i = 0; i < head; i++) {
+			d[n++] = (uint8_t)klog[i];
+		}
+		for (unsigned i = 0; i < sizeof(cut) - 1; i++) {
+			d[n++] = (uint8_t)cut[i];
+		}
+		for (uint64_t i = len - tail; i < len; i++) {
+			d[n++] = (uint8_t)klog[i];
+		}
+	}
+	for (a = (DIAG_BASE + 0x4000 + 64) & ~63ULL; a < end; a += 64) {
+		__asm__ volatile ("dc civac, %0" : : "r" (a) : "memory");
+	}
+	__asm__ volatile ("dsb sy" : : : "memory");
+	h[1] = 0;
+	h[2] = (uint32_t)n;
+	h[0] = 0x43474244u;
+	__asm__ volatile ("dc cvac, %0" : : "r" (DIAG_BASE + 0x4000) : "memory");
 	__asm__ volatile ("dsb sy" : : : "memory");
 }
 

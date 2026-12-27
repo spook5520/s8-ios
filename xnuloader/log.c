@@ -200,13 +200,13 @@ static uint64_t timer_hz(void);
  * there. Meanwhile the watchdog is fed (it bit in the middle of the echo before: a reset that loses INFORM3, so the
  * phone came back into BOOT, not TWRP), and where the log is in a RAM log already the echo stops after ECHO_SECONDS.
  */
-#define ECHO_SECONDS    20
+#define ECHO_SECONDS    3
 
 static void
 echo_kernel_log(const char *klog, uint64_t klog_len)
 {
 	static const char cut[] = "\n[... the rest is in the RAM log: not shown here ...]";
-	uint64_t started = READ_SYSREG(CNTVCT_EL0), limit = ram_log_base != 0 ? ECHO_SECONDS * timer_hz() : 0;
+	uint64_t started = READ_SYSREG(CNTVCT_EL0), limit = ECHO_SECONDS * timer_hz();   /* fix54: always bounded (dreamlte has no ram_log: it echoed 95 KB for minutes) */
 	char16 w[3] = { 0, 0, 0 };
 
 	print("\n== KERNEL LOG ==\n");
@@ -241,6 +241,7 @@ write_logs_echo(const char *klog, uint64_t klog_len, int echo)
 {
 	efi_block_io *bio = find_log_partition();
 
+	diag_klog_dump(klog, klog_len);     /* fix54: the kernel's log into the second pstore record, first thing */
 	compose_logs(klog, klog_len);
 	write_ram_log();
 	write_ram_dump(klog, klog_len);
