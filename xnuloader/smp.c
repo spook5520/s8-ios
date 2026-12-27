@@ -52,9 +52,14 @@ __asm__ (
         "  add  x9, x9, :lo12:other_cpu_stage\n"
         "  mov x10, #1\n"
         "  str x10, [x9]\n"
-        "  ldp x9, x10, [x0]\n"
-        "  mov x0, x10\n"
-        "  br x9\n"
+        /* fix33: this firmware's PSCI CPU_ON (S-Boot/ATF, Exynos 8895) does not deliver the
+         * context_id in x0 to the started core: fix32 found x0 = 0x206f01c there and the ldp
+         * took an alignment fault (esr 0x96000021, elr offset 0x12c8, far 0x206f01c). The
+         * loader image is identity mapped, so other_cpu_start is found relative to the PC. */
+        "  adrp x9, other_cpu_start\n"
+        "  add  x9, x9, :lo12:other_cpu_start\n"
+        "  ldp x10, x0, [x9]\n"
+        "  br x10\n"
         "other_cpu_fault:\n"                    /* as an early exception in the kernel: reason 1 */
         "  mrs x3, esr_el1\n"
         "  mrs x4, elr_el1\n"
