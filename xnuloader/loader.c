@@ -217,6 +217,78 @@ splash_step(uint32_t permille)
 	}
 }
 
+/*
+ * fix24: the loader's own log, mirrored into the pstore RAM record at 0x92000000
+ * ("DBGC" header, the same record the firmware-side trace uses), so that where the
+ * loader stops -- or that it got as far as the jump into the kernel -- is readable
+ * from TWRP as /sys/fs/pstore/pmsg-ramoops-0 after a hang or a reset.
+ */
+#define DIAG_BASE 0x92000000ULL
+#define DIAG_SIZE 0x8000u
+#define DIAG_MAX  0x3f00u
+static int diag_on;
+static uint32_t diag_len;
+
+static void
+diag_flush_all(void)
+{
+	uint64_t a;
+
+	for (a = DIAG_BASE & ~63ULL; a < DIAG_BASE + DIAG_SIZE; a += 64) {
+		__asm__ volatile ("dc civac, %0" : : "r" (a) : "memory");
+	}
+	__asm__ volatile ("dsb sy" : : : "memory");
+}
+
+static void
+diag_start(void)
+{
+	volatile uint32_t *h0 = (volatile uint32_t *)(uintptr_t)DIAG_BASE;
+	volatile uint32_t *h1 = (volatile uint32_t *)(uintptr_t)(DIAG_BASE + 0x4000);
+	volatile uint8_t *d0 = (volatile uint8_t *)(uintptr_t)(DIAG_BASE + 12);
+	volatile uint8_t *d1 = (volatile uint8_t *)(uintptr_t)(DIAG_BASE + 0x4000 + 12);
+	static const char hdr[] = "====0.000000\n";
+
+	if (diag_on) {
+		return;
+	}
+	diag_flush_all();          /* drop stale lines of an earlier run from the caches */
+	h0[0] = 0x43474244u; h0[1] = 0; h0[2] = 0;
+	h1[0] = 0x43474244u; h1[1] = 0; h1[2] = 0;
+	diag_len = 0;
+	for (unsigned i = 0; i < sizeof(hdr) - 1; i++) {
+		d0[diag_len] = (uint8_t)hdr[i];
+		d1[diag_len] = (uint8_t)hdr[i];
+		diag_len++;
+	}
+	h0[2] = diag_len;
+	h1[2] = diag_len;
+	diag_on = 1;
+	diag_flush_all();
+}
+
+static void
+diag_put_char(char c)
+{
+	uint64_t a0, a1;
+
+	if (!diag_on || diag_len >= DIAG_MAX) {
+		return;
+	}
+	((volatile uint8_t *)(uintptr_t)(DIAG_BASE + 12))[diag_len] = (uint8_t)c;
+	((volatile uint8_t *)(uintptr_t)(DIAG_BASE + 0x4000 + 12))[diag_len] = (uint8_t)c;
+	diag_len++;
+	((volatile uint32_t *)(uintptr_t)DIAG_BASE)[2] = diag_len;
+	((volatile uint32_t *)(uintptr_t)(DIAG_BASE + 0x4000))[2] = diag_len;
+	a0 = (DIAG_BASE + 12 + diag_len - 1) & ~63ULL;
+	a1 = (DIAG_BASE + 0x4000 + 12 + diag_len - 1) & ~63ULL;
+	__asm__ volatile ("dc cvac, %0" : : "r" (DIAG_BASE) : "memory");
+	__asm__ volatile ("dc cvac, %0" : : "r" (DIAG_BASE + 0x4000) : "memory");
+	__asm__ volatile ("dc cvac, %0" : : "r" (a0) : "memory");
+	__asm__ volatile ("dc cvac, %0" : : "r" (a1) : "memory");
+	__asm__ volatile ("dsb sy" : : : "memory");
+}
+
 static void
 put_char(char c)
 {
@@ -225,6 +297,7 @@ put_char(char c)
 	if (log_len < sizeof(log_buf) - 1) {
 		log_buf[log_len++] = c;
 	}
+	diag_put_char(c);
 	if (ST->con_out != NULL && !screen_quiet) {
 		if (c == '\n') {
 			w[0] = '\r', w[1] = '\n';
@@ -2564,6 +2637,9 @@ efi_main(efi_handle image, efi_system_table *st)
 	ST = st;
 	BS = st->bs;
 	IMAGE = image;
+
+	/* fix24: from here on every line this loader prints also goes to the pstore record */
+	diag_start();
 
 	BS->set_watchdog_timer(0, 0, 0, NULL);
 	/* no payload in memory (nobody put one there): the volume this loader came from may have one, as a UEFI boot loader's does */
