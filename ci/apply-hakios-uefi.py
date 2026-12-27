@@ -121,6 +121,12 @@ def bootshim_s(s):
     s = s.replace(
         entry,
         entry +
+        "  /* HakiOS dreamlte diagnostics: unmask the DECON trigger first (uniLoader dreamlte: 0x12860070 = 0x1281),\n"
+        "     or framebuffer writes at 0xCC000000 stay invisible behind S-Boot's splash */\n"
+        "  movz  x7, #0x1286, lsl #16\n"
+        "  movk  x7, #0x0070\n"
+        "  movz  w8, #0x1281\n"
+        "  str   w8, [x7]\n"
         "  /* HakiOS dreamlte diagnostics: whole screen solid green = the boot shim is running */\n"
         "  movz  x7, #0xCC00, lsl #16\n"
         "  movz  w8, #0xFF00\n"
