@@ -22,7 +22,7 @@ DIR=$(cd "$(dirname "$DIR")" && pwd)/$(basename "$DIR")
 trap 'echo "apply.sh: failed; removing the incomplete $DIR" >&2; rm -rf "$DIR"' ERR
 # Scion-Project/xnu at the profile's commit: Apple's tag with Scion's changes, HFS Plus and the numbered patches as commits
 fork_checkout "$DIR"
-(cd "$DIR" && patch -p1 < "$HERE/smp-low-entry.patch")
+(cd "$DIR" && git apply --recount "$HERE/smp-low-entry.patch")
 # the drivers are kept by subsystem (drivers/<subsystem>/), not at their place in Apple's tree: drivers/map says where
 # each one goes, one line per file: "<subsystem> <path in the tree>"
 NDRIVERS=0

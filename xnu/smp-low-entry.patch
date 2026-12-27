@@ -14,45 +14,34 @@ index b68c72c..afc9904 100644
  }
  
 +/*
-+ * The Galaxy S8 and S8+: Samsung's firmware starts a core at only the low 32 bits of CPU_ON's entry, and the reset
-+ * vector is in RAM above 4 GB. The loader keeps a page below 4 GB (/chosen/hakios-psci-low-entry) that holds
-+ * "ldr x16, #8; br x16" and room for an address: the reset vector's is written there, and that page is the entry.
-+ * Without the property, or with an entry below 4 GB, the entry is the reset vector itself.
++ * The Galaxy S8 and S8+: Samsung's firmware only uses the low 32 bits of PSCI CPU_ON's entry,
++ * while XNU's reset vector is above 4 GB. Write "ldr x16, #8; br x16" and the real reset vector
++ * to the spent S-Boot kernel page at 0x81000000 (outside XNU's 0x880000000 RAM window), and pass
++ * that low address to CPU_ON. ml_io_map gives uncached device memory, so no firmware page-table
++ * mapping is needed and a secondary core starting with its caches off sees the instructions.
 + */
++static volatile uint32_t *psci_smp_low_code;
++
 +static uint64_t
 +psci_smp_low_entry(uint64_t entry)
 +{
-+	static uint64_t low;
-+	static int looked;
-+	DTEntry chosen;
-+	void const *prop;
-+	unsigned int size;
-+
 +	if ((entry >> 32) == 0) {
 +		return entry;
 +	}
-+	if (!looked) {
-+		looked = 1;
-+		if (SecureDTLookupEntry(NULL, "/chosen", &chosen) == kSuccess &&
-+		    SecureDTGetProperty(chosen, "hakios-psci-low-entry", &prop, &size) == kSuccess && size == sizeof(uint64_t)) {
-+			uint64_t pa = 0;
-+			volatile uint32_t *code;
++	if (psci_smp_low_code == NULL) {
++		volatile uint32_t *code = (volatile uint32_t *)ml_io_map(0x81000000ULL, 0x1000);
 +
-+			for (int i = 7; i >= 0; i--) {   /* (little endian, and perhaps not aligned) */
-+				pa = (pa << 8) | ((const uint8_t *)prop)[i];
-+			}
-+			code = (pa >> 32) == 0 && (pa & 0xfff) == 0 ? (volatile uint32_t *)ml_io_map(pa, 0x1000) : NULL;
-+			if (code != NULL && code[0] == 0x58000050u && code[1] == 0xD61F0200u) {
-+				*(volatile uint64_t *)(code + 2) = entry;
-+				__builtin_arm_dsb(DSB_SY);
-+				low = pa;
-+				printf("psci: CPU_ON's entry is 0x%llx, below 4 GB, which goes on to 0x%llx\n", pa, entry);
-+			} else {
-+				printf("psci: /chosen/hakios-psci-low-entry 0x%llx does not hold the loader's two instructions: not used\n", pa);
-+			}
++		if (code == NULL) {
++			return entry;
 +		}
++		code[0] = 0x58000050u;          /* ldr x16, #8 */
++		code[1] = 0xD61F0200u;          /* br x16 */
++		psci_smp_low_code = code;
++		printf("psci: CPU_ON's entry is 0x%llx, below 4 GB: CPU_ON uses 0x81000000 -> 0x%llx\n", entry, entry);
 +	}
-+	return low != 0 ? low : entry;
++	*(volatile uint64_t *)(psci_smp_low_code + 2) = entry;
++	__builtin_arm_dsb(DSB_SY);
++	return 0x81000000ULL;
 +}
 +
  static const char *
