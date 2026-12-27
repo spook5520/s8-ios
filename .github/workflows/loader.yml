@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: MIT-0
+# Build only xnuloader/loader.efi (the XNU/UEFI loader), with the real iPhone X identity
+# from the IPSW device tree, and upload it as the "loader-efi" artifact.
+name: build-loader
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/loader.yml'
+      - 'xnuloader/**'
+
+env:
+  IPSW_URL: https://updates.cdn-apple.com/2023SpringFCS/fullrestores/032-85130/6AB0D10A-8AF9-4F6C-8CF5-A1B315CABE88/iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw
+  IPSW_SIZE: '6165698198'
+  FORK_COMMIT: '745c2ea772bd141635b2f97fcaf26b14f425b140'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  loader:
+    name: loader.efi (xnuloader, real identity)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang lld llvm lzfse curl ca-certificates python3
+
+      - name: Download iOS 16.5 (20F66) iPhone10,3 IPSW from Apple CDN
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ipsw"
+          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/ipsw/d22ap.ipsw" "$IPSW_URL"
+          got=$(stat -c %s "$RUNNER_TEMP/ipsw/d22ap.ipsw")
+          echo "ipsw size $got"
+          test "$got" = "$IPSW_SIZE"
+
+      - name: Loader identity (iPhone X device tree from the IPSW)
+        run: |
+          set -euo pipefail
+          python3 sysimage/ipsw-member.py "$RUNNER_TEMP/ipsw/d22ap.ipsw" Firmware/all_flash/DeviceTree.d22ap.im4p "$RUNNER_TEMP/ipsw/DeviceTree.d22ap.im4p"
+          bash xnuloader/mkidentity.sh "$RUNNER_TEMP/ipsw/DeviceTree.d22ap.im4p"
+          rm -rf "$RUNNER_TEMP/ipsw"
+          ls -l xnuloader/identity.h
+
+      - name: Build XNU loader.efi
+        run: |
+          set -euo pipefail
+          mkdir -p _splash
+          curl -fsSL --retry 3 -o _splash/scion_splash.h \
+            "https://raw.githubusercontent.com/Scion-Project/xnu/$FORK_COMMIT/osfmk/console/scion_splash.h"
+          ls -l _splash/scion_splash.h
+          SCION_SPLASH_DIR="$PWD/_splash" bash xnuloader/build.sh
+          sha256sum xnuloader/loader.efi | tee loader.efi.sha256
+          ls -l xnuloader/loader.efi
+
+      - name: Sanity: new diag telemetry present in the built loader
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          d = open('xnuloader/loader.efi', 'rb').read()
+          assert b'====0.000000' in d, 'diag header string missing'
+          print('ok: diag telemetry strings present, size', len(d))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loader-efi
+          path: |
+            xnuloader/loader.efi
+            loader.efi.sha256
+          if-no-files-found: error
