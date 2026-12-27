@@ -226,9 +226,9 @@ def entry_s(s):
     # 5. orange: MainEntryPoint reached (SetupExceptionLevel1/2 returned)
     must("ASM_PFX (MainEntryPoint):\n",
          "ASM_PFX (MainEntryPoint):\n" + _paint_asm(0xFF8000, 5))
-    # 6. white: stack cleared, about to call SecEntry
+    # 6. light periwinkle (0x8080FF): stack cleared, about to call SecEntry (distinct from the shim's white)
     must("  // Set Jump Location\n",
-         _paint_asm(0xFFFFFF, 6) + "  // Set Jump Location\n")
+         _paint_asm(0x8080FF, 6) + "  // Set Jump Location\n")
     return s
 
 
