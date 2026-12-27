@@ -32,6 +32,19 @@ VOID
 XnuLoaderMain ();
 
 //
+// Write an 8-character stage tag into both pstore pmsg zones (RAM at 0x92000100 / 0x92004100,
+// slot 0..15, 16 bytes each), which Linux/TWRP exposes as /sys/fs/pstore/pmsg-ramoops-0.
+// This is the progress channel when neither the screen (the panel keeps S-Boot's frame) nor
+// a raw partition (no BlockIo in this firmware) is available.  Needs the "HakiOS pmsg" region
+// mapped by dreamlte's MemoryMapLib (patched by ci/apply-hakios-uefi.py).
+//
+VOID
+XnuDiagTag (
+  IN UINTN       Slot,
+  IN CONST CHAR8 *Tag
+  );
+
+//
 // Fill the bootloader framebuffer (dreamlte: 0xCC000000, "Display Reserved", 1440x2960x4)
 // with one solid colour.  A coarse progress marker that stays on the screen even when
 // no console or log partition is available.  The same colours are painted by

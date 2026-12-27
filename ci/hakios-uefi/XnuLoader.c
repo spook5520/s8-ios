@@ -78,6 +78,42 @@ XnuPaintScreen (
   }
 }
 
+//
+// Persistent progress tag in the pstore pmsg zones (see XnuLoader.h).  Both 16 KiB zones of
+// the ramoops area at 0x92000000 are written at offset 0x100 + Slot * 16, leaving the 12-byte
+// persistent_ram_buffer header of each zone untouched; the cache lines are cleaned so the
+// bytes are in DRAM before any reset and TWRP's pstore shows them in pmsg-ramoops-0.
+//
+#define XNU_DIAG_ZONE0  0x92000100ULL
+#define XNU_DIAG_ZONE1  0x92004100ULL
+
+VOID
+XnuDiagTag (
+  IN UINTN       Slot,
+  IN CONST CHAR8 *Tag
+  )
+{
+  UINT64           Value = 0;
+  UINTN            i;
+  UINTN            Zone;
+  UINTN            Address;
+
+  for (i = 0; i < 8; i++) {
+    Value |= ((UINT64)(UINT8)Tag[i]) << (8 * i);
+  }
+
+  for (Zone = 0; Zone < 2; Zone++) {
+    volatile UINT64 *P = (volatile UINT64 *)(UINTN)((Zone == 0 ? XNU_DIAG_ZONE0 : XNU_DIAG_ZONE1) + Slot * 16);
+
+    P[0] = Value;
+    P[1] = 0;
+    for (Address = ((UINTN)P) & ~(UINTN)0x3F; Address < ((UINTN)P) + 16; Address += 64) {
+      __asm__ volatile ("dc cvac, %0" : : "r" (Address) : "memory");
+    }
+  }
+  __asm__ volatile ("dsb sy" : : : "memory");
+}
+
 STATIC CHAR8  *mLog;
 STATIC UINTN   mLogLen;
 
@@ -355,11 +391,13 @@ StartPayloadLoader ()
 
   Log ("[loader] base=%lx magic=%08x size=%x\n", (UINT64)XNU_PAYLOAD_BASE, Header->Magic, Header->Size);
   if (Header->Magic != XNU_PAYLOAD_MAGIC || Header->Size > XNU_PAYLOAD_MAX_SIZE) {
+    XnuDiagTag (12, "PAY_BAD ");
     Log ("[loader] bad payload header\n");
     FlushLog ();
     XnuPaintScreen (XNU_COLOR_REDBLUE);
     return;
   }
+  XnuDiagTag (12, "PAY_OK  ");
 
   Cursor = (UINT8 *)(Header + 1);
   End    = Cursor + Header->Size;
@@ -374,12 +412,16 @@ StartPayloadLoader ()
     Log ("[loader] entry %a size=%x\n", Entry->Name, Entry->Size);
 
     if (AsciiStrnCmp (Entry->Name, "loader.efi", sizeof (Entry->Name)) == 0) {
+      XnuDiagTag (13, "LD_IMG  ");
       Handle = NULL;
       Status = gBS->LoadImage (FALSE, gImageHandle, NULL, Entry + 1, Entry->Size, &Handle);
+      XnuDiagTag (13, EFI_ERROR (Status) ? "LD_FAIL " : "LD_OK   ");
       Log ("[loader] LoadImage -> %r handle=%lx\n", Status, (UINT64)(UINTN)Handle);
       FlushLog ();
       if (!EFI_ERROR (Status)) {
+        XnuDiagTag (14, "ST_ENTER");
         Status = gBS->StartImage (Handle, NULL, NULL);
+        XnuDiagTag (14, EFI_ERROR (Status) ? "ST_FAIL " : "ST_RET  ");
         Log ("[loader] StartImage -> %r\n", Status);
         FlushLog ();
       }
@@ -389,6 +431,7 @@ StartPayloadLoader ()
     Cursor += sizeof (XNU_PAYLOAD_ENTRY) + ALIGN_VALUE (Entry->Size, 16);
   }
 
+  XnuDiagTag (15, "NO_ENTRY");
   Log ("[loader] loader.efi entry not found\n");
   FlushLog ();
   XnuPaintScreen (XNU_COLOR_YELLOWCYAN);
@@ -401,6 +444,7 @@ XnuLoaderMain ()
 
   // Solid pink: the BDS hook reached XnuLoaderMain.
   XnuPaintScreen (XNU_COLOR_PINK);
+  XnuDiagTag (11, "LOADER  ");
 
   mLog = AllocateZeroPool (LOG_SIZE);
   if (mLog == NULL) {
@@ -437,6 +481,7 @@ XnuLoaderMain ()
   StartPayloadLoader ();
 
   // It came back: loader.efi was not started.  Solid light green.
+  XnuDiagTag (15, "DONE    ");
   Log ("== StartPayloadLoader returned ==\n");
   FlushLog ();
   XnuPaintScreen (XNU_COLOR_LIGHTGREEN);
