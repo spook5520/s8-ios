@@ -472,11 +472,13 @@ static int reset_to_recovery = 1;
 static void
 recovery_after_reset(void)
 {
-	if (PLAT == NULL || PLAT->recovery_pmu == 0 || !reset_to_recovery) {
+	uint64_t pmu = PLAT != NULL ? PLAT->recovery_pmu : 0;
+
+	if (pmu == 0 || !reset_to_recovery || !pa_translates(pmu + 0x808) || !pa_translates(pmu + 0x80C)) {
 		return;
 	}
-	*(volatile uint32_t *)(uintptr_t)(PLAT->recovery_pmu + 0x808) = 0x12345678;
-	*(volatile uint32_t *)(uintptr_t)(PLAT->recovery_pmu + 0x80C) = 0x12345674;
+	*(volatile uint32_t *)(uintptr_t)(pmu + 0x808) = 0x12345678;
+	*(volatile uint32_t *)(uintptr_t)(pmu + 0x80C) = 0x12345674;
 	__asm__ volatile ("dsb sy" ::: "memory");
 }
 
@@ -503,7 +505,8 @@ platform_restart(void)
 	int again = restarting++;
 
 	recovery_after_reset();
-	if (PLAT != NULL && PLAT->recovery_pmu != 0 && PLAT->pmu_swreset != 0) {
+	if (PLAT != NULL && PLAT->recovery_pmu != 0 && PLAT->pmu_swreset != 0 &&
+	    pa_translates(PLAT->recovery_pmu + PLAT->pmu_swreset)) {
 		volatile uint32_t *pmu = (volatile uint32_t *)(uintptr_t)PLAT->recovery_pmu;
 		uint64_t t0, hz = timer_hz();
 
@@ -2640,6 +2643,11 @@ efi_main(efi_handle image, efi_system_table *st)
 
 	/* fix24: from here on every line this loader prints also goes to the pstore record */
 	diag_start();
+	/*
+	 * fix25: the hook goes in before anything that could fault (a fault without it is a silent hang: the fix24 log
+	 * stopped in clear_ram_dump(), on starlte's ram_dump address that dreamlte's page tables do not map).
+	 */
+	install_exception_hook();
 
 	BS->set_watchdog_timer(0, 0, 0, NULL);
 	/* no payload in memory (nobody put one there): the volume this loader came from may have one, as a UEFI boot loader's does */
@@ -2736,7 +2744,6 @@ efi_main(efi_handle image, efi_system_table *st)
 #endif
 	pci_probe(PLAT);
 
-	install_exception_hook();
 	wdt_arm();
 	splash_step(80);
 
@@ -2746,6 +2753,10 @@ efi_main(efi_handle image, efi_system_table *st)
 		print("platform %s (loader_platform=), the description of %s with its own name\n",
 		    platform_sibling(PLAT, pi.cmdline)->name, PLAT->name);
 		PLAT = platform_sibling(PLAT, pi.cmdline);
+		/* fix25: the RAM-log addresses are the switched-to platform's (dreamlte has none: no stale 0xFED1xxxx) */
+		ram_log_base = PLAT->ram_log, ram_log_size = PLAT->ram_log_size;
+		ram_dump_base = PLAT->ram_dump, ram_dump_size = PLAT->ram_dump_size;
+		clear_ram_dump();
 	}
 	splash_step(120);
 	exynos_wdt_start(have_payload ? pi.cmdline : "");   /* the Galaxy S9's hardware watchdog, and INFORM3 */

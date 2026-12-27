@@ -163,7 +163,7 @@ static void
 exynos_wdt_start(const char *cmdline)
 {
 	uint64_t pmu = PLAT->recovery_pmu, wdt = PLAT->exynos_wdt, other = PLAT->exynos_wdt_other;
-	uint32_t bit = 1u << PLAT->exynos_wdt_pmu_bit, rst;
+	uint32_t bit = PLAT->exynos_wdt_pmu_bit < 32 ? 1u << PLAT->exynos_wdt_pmu_bit : 0, rst;
 	int wanted = 1;
 
 	if (wdt == 0 || pmu == 0) {
@@ -194,27 +194,32 @@ exynos_wdt_start(const char *cmdline)
 		print("watchdog: wdt=0: not armed (the boot's watchdogs left as they are, their resets masked)\n");
 		return;
 	}
-	if (!exynos_page_map(wdt) || !exynos_page_map(other)) {
+	if (!exynos_page_map(wdt) || (other != 0 && !exynos_page_map(other))) {
 		print("watchdog: its registers cannot be reached: NOT ARMED\n");
 		return;
 	}
 	print("watchdog: %x WTCON %x WTDAT %x WTCNT %x, the other cluster's (%x) WTCON %x, as found\n", wdt,
 	    (uint64_t)exynos_rd(wdt + EXYNOS_WTCON), (uint64_t)exynos_rd(wdt + EXYNOS_WTDAT),
-	    (uint64_t)exynos_rd(wdt + EXYNOS_WTCNT), other, (uint64_t)exynos_rd(other + EXYNOS_WTCON));
-	exynos_wr(other + EXYNOS_WTCON, 0);
+	    (uint64_t)exynos_rd(wdt + EXYNOS_WTCNT), other, other != 0 ? (uint64_t)exynos_rd(other + EXYNOS_WTCON) : 0);
+	if (other != 0) {
+		exynos_wr(other + EXYNOS_WTCON, 0);
+	}
 	exynos_wdt_count = exynos_wdt_counts(EXYNOS_WDT_MS);
 	exynos_wr(wdt + EXYNOS_WTCON, exynos_rd(wdt + EXYNOS_WTCON) & ~EXYNOS_WTCON_RUN);
 	exynos_wr(wdt + EXYNOS_WTDAT, exynos_wdt_count);
 	exynos_wr(wdt + EXYNOS_WTCNT, exynos_wdt_count);
 	exynos_wr(wdt + EXYNOS_WTCLRINT, 1);
 	exynos_wr(wdt + EXYNOS_WTCON, EXYNOS_WTCON_ARMED);
-	/* then its reset unmasked, and the PMU kept from stopping it */
-	exynos_wr(pmu + EXYNOS_PMU_WDT_DISABLE, exynos_rd(pmu + EXYNOS_PMU_WDT_DISABLE) & ~bit);
-	exynos_wr(pmu + EXYNOS_PMU_WDT_MASK, exynos_rd(pmu + EXYNOS_PMU_WDT_MASK) & ~bit);
+	/* then its reset unmasked, and the PMU kept from stopping it (only where the PMU bit is known: dreamlte's is not) */
+	if (bit != 0) {
+		exynos_wr(pmu + EXYNOS_PMU_WDT_DISABLE, exynos_rd(pmu + EXYNOS_PMU_WDT_DISABLE) & ~bit);
+		exynos_wr(pmu + EXYNOS_PMU_WDT_MASK, exynos_rd(pmu + EXYNOS_PMU_WDT_MASK) & ~bit);
+	}
 	exynos_wdt_on = 1;
 	wdt_armed = 1;
-	print("watchdog: armed, %d s (WTCON %x, WTDAT %x); DISABLE_WDT %x, MASK_WDT_RESET_REQUEST %x; the other's WTCON %x\n",
+	print("watchdog: armed, %d s (WTCON %x, WTDAT %x); DISABLE_WDT %x, MASK_WDT_RESET_REQUEST %x%s; the other's WTCON %x\n",
 	    (uint64_t)(EXYNOS_WDT_MS / 1000), (uint64_t)exynos_rd(wdt + EXYNOS_WTCON), (uint64_t)exynos_rd(wdt + EXYNOS_WTDAT),
 	    (uint64_t)exynos_rd(pmu + EXYNOS_PMU_WDT_DISABLE), (uint64_t)exynos_rd(pmu + EXYNOS_PMU_WDT_MASK),
-	    (uint64_t)exynos_rd(other + EXYNOS_WTCON));
+	    bit != 0 ? "" : " (PMU bit not known: reset left masked)",
+	    other != 0 ? (uint64_t)exynos_rd(other + EXYNOS_WTCON) : 0);
 }

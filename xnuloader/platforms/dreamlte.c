@@ -44,6 +44,12 @@ static const struct platform platform_dreamlte = {
 	.pmu_swreset = 0x400,
 	.data_part = "USERDATA",
 	.exynos_wdt = 0x10060000,
+	/*
+	 * fix25: the S8 FDT's only watchdog is watchdog@10060000, and the PMU bit that unmasks its reset (0x16480000 +
+	 * 0x408 / 0x40C) is not documented anywhere I could find: 0xffffffff = not known, so wdt_exynos.c arms the block
+	 * but leaves the PMU mask as S-Boot left it (its reset stays masked: it cannot reset the phone yet).
+	 */
+	.exynos_wdt_pmu_bit = 0xffffffffu,
 	.affinity_unreliable = 1,
 	.payload_home = 0xD2000000,
 	.keep_out = {

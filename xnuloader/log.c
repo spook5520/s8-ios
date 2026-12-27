@@ -98,6 +98,23 @@ static void hc_take_back(const char *when);
  */
 static uint64_t ram_log_base, ram_log_size;     /* the platform's; 0: none */
 
+/*
+ * fix25: a platform's RAM-log address is only usable if the firmware's page tables actually map it for writing.
+ * The S8 is first recognised as starlte (same framebuffer base 0xCC000000) and starlte's ram_dump is
+ * 0xFED10000, which dreamlte's FD memory map does not cover: writing it before install_exception_hook()
+ * is a silent translation fault.  AT S1E1W asks the MMU (write permission, any mapping size) without taking
+ * the fault: PAR_EL1.F (bit 0) set means the translation failed.
+ */
+static int
+pa_translates(uint64_t pa)
+{
+	uint64_t par;
+
+	__asm__ volatile ("at s1e1w, %0\nisb" : : "r" (pa) : "memory");
+	par = READ_SYSREG(PAR_EL1);
+	return !(par & 1);
+}
+
 static void
 write_ram_log(void)
 {
@@ -107,6 +124,9 @@ write_ram_log(void)
 	static const char cut[] = "\n[...]\n";
 
 	if (ram_log_base == 0 || ram_log_size <= sizeof(*h) + head + sizeof(cut)) {
+		return;
+	}
+	if (!pa_translates(ram_log_base)) {
 		return;
 	}
 	if (n <= room) {
@@ -136,7 +156,7 @@ static uint64_t ram_dump_base, ram_dump_size;   /* the platform's; 0: none */
 static void
 clear_ram_dump(void)
 {
-	if (ram_dump_base != 0 && ram_dump_size >= sizeof(uint32_t)) {
+	if (ram_dump_base != 0 && ram_dump_size >= sizeof(uint32_t) && pa_translates(ram_dump_base)) {
 		*(volatile uint32_t *)(uintptr_t)ram_dump_base = 0;
 		clean_dcache(ram_dump_base, ram_dump_base + sizeof(uint32_t));
 	}
@@ -155,6 +175,9 @@ write_ram_dump(const char *klog, uint64_t klog_len)
 	 * that way). Last run's record is taken away once, at the start (clear_ram_dump).
 	 */
 	if (ram_dump_base == 0 || ram_dump_size <= sizeof(*h) + sizeof(hdr) || klog == NULL || klog_len == 0) {
+		return;
+	}
+	if (!pa_translates(ram_dump_base)) {
 		return;
 	}
 	room = ram_dump_size - sizeof(*h) - (sizeof(hdr) - 1);
