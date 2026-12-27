@@ -1,0 +1,87 @@
+diff --git a/osfmk/arm64/psci_smp.c b/osfmk/arm64/psci_smp.c
+index b68c72c..afc9904 100644
+--- a/osfmk/arm64/psci_smp.c
++++ b/osfmk/arm64/psci_smp.c
+@@ -173,9 +173,55 @@ psci_call(uint64_t function, uint64_t arg1, uint64_t arg2, uint64_t arg3)
+ 		__asm__ volatile ("smc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3) : :
+                     "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17");
+ 	}
++	/* a 32-bit answer (Samsung's firmware on the Galaxy S8+: NOT_SUPPORTED as 0xFFFFFFFF) is a negative one */
++	if ((x0 >> 32) == 0 && (x0 & 0x80000000)) {
++		return (int64_t)(int32_t)x0;
++	}
+ 	return (int64_t)x0;
+ }
+ 
++/*
++ * The Galaxy S8 and S8+: Samsung's firmware starts a core at only the low 32 bits of CPU_ON's entry, and the reset
++ * vector is in RAM above 4 GB. The loader keeps a page below 4 GB (/chosen/hakios-psci-low-entry) that holds
++ * "ldr x16, #8; br x16" and room for an address: the reset vector's is written there, and that page is the entry.
++ * Without the property, or with an entry below 4 GB, the entry is the reset vector itself.
++ */
++static uint64_t
++psci_smp_low_entry(uint64_t entry)
++{
++	static uint64_t low;
++	static int looked;
++	DTEntry chosen;
++	void const *prop;
++	unsigned int size;
++
++	if ((entry >> 32) == 0) {
++		return entry;
++	}
++	if (!looked) {
++		looked = 1;
++		if (SecureDTLookupEntry(NULL, "/chosen", &chosen) == kSuccess &&
++		    SecureDTGetProperty(chosen, "hakios-psci-low-entry", &prop, &size) == kSuccess && size == sizeof(uint64_t)) {
++			uint64_t pa = 0;
++			volatile uint32_t *code;
++
++			for (int i = 7; i >= 0; i--) {   /* (little endian, and perhaps not aligned) */
++				pa = (pa << 8) | ((const uint8_t *)prop)[i];
++			}
++			code = (pa >> 32) == 0 && (pa & 0xfff) == 0 ? (volatile uint32_t *)ml_io_map(pa, 0x1000) : NULL;
++			if (code != NULL && code[0] == 0x58000050u && code[1] == 0xD61F0200u) {
++				*(volatile uint64_t *)(code + 2) = entry;
++				__builtin_arm_dsb(DSB_SY);
++				low = pa;
++				printf("psci: CPU_ON's entry is 0x%llx, below 4 GB, which goes on to 0x%llx\n", pa, entry);
++			} else {
++				printf("psci: /chosen/hakios-psci-low-entry 0x%llx does not hold the loader's two instructions: not used\n", pa);
++			}
++		}
++	}
++	return low != 0 ? low : entry;
++}
++
+ static const char *
+ psci_error(int64_t status)
+ {
+@@ -555,7 +601,25 @@ psci_smp_start_cpu(int cpu)
+ 		psci_smp_step("psci: cpu %d: started again; AFFINITY_INFO %lld after %llu us\n", cpu, affinity,
+ 		    psci_smp_us(mach_absolute_time() - t1));
+ 	}
+-	status = psci_call(PSCI_CPU_ON, phys_id, entry, 0);
++	status = psci_call(PSCI_CPU_ON, phys_id, psci_smp_low_entry(entry), 0);
++	if (status == -3 /* DENIED */ && psci_smp_low_entry(entry) != entry) {
++		/*
++		 * The Galaxy S8+: refused from the loader's page. The S8 port's own cores came up from a page at 0x81000000, in
++		 * the first bank, where S-Boot loads a kernel (its boot image there is spent once the loader has run): the same two
++		 * instructions there, and CPU_ON asked again with that page.
++		 */
++		volatile uint32_t *code = (volatile uint32_t *)ml_io_map(0x81000000, 0x1000);
++
++		if (code != NULL) {
++			code[0] = 0x58000050u;          /* ldr x16, #8 */
++			code[1] = 0xD61F0200u;          /* br x16 */
++			*(volatile uint64_t *)(code + 2) = entry;
++			__builtin_arm_dsb(DSB_SY);
++			status = psci_call(PSCI_CPU_ON, phys_id, 0x81000000, 0);
++			printf("psci: cpu %d (MPIDR 0x%x): denied from 0x%llx, from 0x81000000 the firmware answers %lld (%s)\n",
++			    cpu, phys_id, psci_smp_low_entry(entry), status, psci_error(status));
++		}
++	}
+ 	if (hakios_m3_park) {
+ 		volatile uint64_t *slot = (volatile uint64_t *)ml_io_map(0xFDA10000 + 32 * ((phys_id >> 8) & 0xf), 0x1000);
+ 
