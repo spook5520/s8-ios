@@ -79,8 +79,17 @@ __asm__ (
         ".globl other_cpu_return_stub\n"
         "other_cpu_return_stub:\n"              /* x0..x7 as for loader_return_stub */
         "  msr daifset, #0xf\n"
+        /* fix29: PAN/UAO only where the core has them (see loader.c loader_return_stub) */
+        "  mrs x9, id_aa64mmfr1_el1\n"
+        "  ubfx x9, x9, #20, #4\n"
+        "  cbz x9, 4f\n"
         "  .inst 0xd500409f\n"                  /* msr PAN, #0 */
+        "4:\n"
+        "  mrs x9, id_aa64mmfr2_el1\n"
+        "  ubfx x9, x9, #4, #4\n"
+        "  cbz x9, 5f\n"
         "  .inst 0xd500407f\n"                  /* msr UAO, #0 */
+        "5:\n"
         "  mrs x9, sctlr_el1\n"
         "  bic x9, x9, #0x1\n"
         "  bic x9, x9, #0x4\n"
@@ -162,8 +171,20 @@ __asm__ (
         ".globl core0_return_stub\n"
         "core0_return_stub:\n"
         "  msr daifset, #0xf\n"
+        /* fix29: PAN (ARMv8.1) and UAO (ARMv8.2) do not exist on the S8's Exynos 8895 (ARMv8.0):
+         * the stub's first msr PAN, #0 was an undefined instruction (fix28: esr 0x2000000, elr offset
+         * 0x1104) and the exception vector sent the core back into the stub for good. Ask the ID
+         * registers first and write the PSTATE bits only on a core that has them. */
+        "  mrs x9, id_aa64mmfr1_el1\n"
+        "  ubfx x9, x9, #20, #4\n"        /* ID_AA64MMFR1_EL1.PAN */
+        "  cbz x9, 4f\n"
         "  .inst 0xd500409f\n"          /* msr PAN, #0 */
+        "4:\n"
+        "  mrs x9, id_aa64mmfr2_el1\n"
+        "  ubfx x9, x9, #4, #4\n"         /* ID_AA64MMFR2_EL1.UAO */
+        "  cbz x9, 5f\n"
         "  .inst 0xd500407f\n"          /* msr UAO, #0 */
+        "5:\n"
         "  mrs x9, sctlr_el1\n"
         "  bic x9, x9, #0x1\n"
         "  bic x9, x9, #0x4\n"
