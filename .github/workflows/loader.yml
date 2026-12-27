@@ -61,7 +61,7 @@ jobs:
           sha256sum xnuloader/loader.efi | tee loader.efi.sha256
           ls -l xnuloader/loader.efi
 
-      - name: Sanity: new diag telemetry present in the built loader
+      - name: "Sanity: new diag telemetry present in the built loader"
         run: |
           set -euo pipefail
           python3 - <<'PY'
