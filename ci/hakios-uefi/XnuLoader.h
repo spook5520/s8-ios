@@ -23,11 +23,23 @@ typedef struct {
 } XNU_PAYLOAD_ENTRY;
 
 // Raw GPT partition that receives the text log (read back from Android).
-#define XNU_LOG_PARTITION  L"logdump"
+// dreamlte: CACHE (18.8 MB, unused by HakiOS) - the S8 has no "logdump" partition.
+#define XNU_LOG_PARTITION  L"CACHE"
 
 #define XNU_MARKER_MAGIC  0x584E5521 // "XNU!"
 
 VOID
 XnuLoaderMain ();
+
+//
+// Fill the bootloader framebuffer (dreamlte: 0xCC000000, "Display Reserved", 1440x2960x4)
+// with one solid colour.  A coarse progress marker that stays on the screen even when
+// no console or log partition is available.  The same colours are painted by
+// BootShim.S and Sec.c (patched by ci/apply-hakios-uefi.py).
+//
+VOID
+XnuPaintScreen (
+  IN UINT32 Color
+  );
 
 #endif /* _XNU_LOADER_H_ */

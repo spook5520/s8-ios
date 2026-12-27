@@ -8,12 +8,31 @@ What it changes (same idea as oosexgang/hakios-uefi @1c652289, re-done on Mu-Sil
 0842714 whose BootManager.c / BootManagerLib.inf / Sec.c differ from the older base):
   Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/XnuLoader.c/.h   added
   .../BootManagerLib/BootManager.c        include XnuLoader.h; XnuLoaderMain () first in
-                                          PlatformBootManagerUnableToBoot ()
+                                          PlatformBootManagerUnableToBoot (); solid colour
+                                          screen markers at BeforeConsole/AfterConsole/UnableToBoot
   .../BootManagerLib/BootManagerLib.inf   XnuLoader.c source, BaseLib/BaseMemoryLib,
                                           BlockIo + PartitionInfo protocols
-  BootShim/BootShim.S                     copy an "XNUP" payload after the FD to PAYLOAD_BASE
-  .../Sec/Sec.c                           HakiOS banner line
+  BootShim/BootShim.S                     solid colour markers; copy an "XNUP" payload
+                                          after the FD to PAYLOAD_BASE
+  .../Sec/Sec.c                           HakiOS banner line; solid colour markers (SEC
+                                          entry, PlatformInitialize, InitializeMemory,
+                                          DecompressFirstFv, DXE load failure)
   .../SiliciumPkg.dsc.inc                 PcdFirmwareVendor = HakiOS
+
+dreamlte screen-marker palette (whole 1440x2960 framebuffer at 0xCC000000 painted solid):
+  green      BootShim entered
+  white      BootShim: FD + payload copied, jumping to the UEFI FD
+  dark green SEC entry (SecMain)
+  gray       PlatformInitialize done
+  dark gray  InitializeMemory done
+  magenta    DecompressFirstFv done, loading DXE core
+  purple     (reserved, XnuLoader.c: purple)
+  yellow/cyan (BDS)      yellow/cyan = PlatformBootManagerBeforeConsole
+  red/blue   (BDS)       AfterConsole (boot logo) done
+  orange/sky UnableToBoot, entering XnuLoaderMain
+  pink       XnuLoaderMain entered
+  light green XnuLoaderMain: StartPayloadLoader returned (loader.efi not started)
+  red/blue   (XnuLoader.c) bad payload header; yellow/cyan = loader.efi entry missing
 """
 import os
 import sys
@@ -35,18 +54,43 @@ def edit(path, fn):
 def bootmanager_c(s):
     if "XnuLoader.h" not in s:
         s = s.replace('#include "BootManager.h"', '#include "BootManager.h"\n#include "XnuLoader.h"', 1)
-    if "XnuLoaderMain ()" not in s:
-        needle = "  // Execute Secondary Unable To Boot\n"
-        if needle not in s:
-            raise SystemExit("BootManager.c: UnableToBoot body not found")
-        if s.count(needle) != 1:
-            raise SystemExit("BootManager.c: UnableToBoot body is ambiguous (%d)" % s.count(needle))
-        s = s.replace(
-            needle,
-            "  // Nothing else to boot: hand over to the XNU loader (does not return)\n"
-            "  XnuLoaderMain ();\n\n" + needle,
-            1,
-        )
+
+    # PlatformBootManagerBeforeConsole: first thing after the opening brace
+    nb = "  // Signal End Of DXE\n"
+    if nb not in s:
+        raise SystemExit("BootManager.c: BeforeConsole head not found")
+    s = s.replace(
+        nb,
+        "  XnuPaintScreen (0x00FFFF00);  // HakiOS: solid yellow/cyan = BDS BeforeConsole\n\n" + nb,
+        1,
+    )
+
+    # PlatformBootManagerAfterConsole: last thing before the closing brace
+    na = "  // Execute Secondary After Console\n  DeviceBootManagerAfterConsole ();\n}"
+    if na not in s:
+        raise SystemExit("BootManager.c: AfterConsole tail not found")
+    s = s.replace(
+        na,
+        "  // Execute Secondary After Console\n"
+        "  DeviceBootManagerAfterConsole ();\n\n"
+        "  XnuPaintScreen (0x00FF0000);  // HakiOS: solid red/blue = AfterConsole (boot logo) done\n"
+        "}",
+        1,
+    )
+
+    # PlatformBootManagerUnableToBoot: hand over to the XNU loader before the stock path
+    needle = "  // Execute Secondary Unable To Boot\n"
+    if needle not in s:
+        raise SystemExit("BootManager.c: UnableToBoot body not found")
+    if s.count(needle) != 1:
+        raise SystemExit("BootManager.c: UnableToBoot body is ambiguous (%d)" % s.count(needle))
+    s = s.replace(
+        needle,
+        "  // Nothing else to boot: hand over to the XNU loader (does not return)\n"
+        "  XnuPaintScreen (0x00FF8000);  // HakiOS: solid orange/sky = UnableToBoot, entering the XNU loader\n"
+        "  XnuLoaderMain ();\n\n" + needle,
+        1,
+    )
     return s
 
 
@@ -69,6 +113,27 @@ def bootmanager_inf(s):
 def bootshim_s(s):
     if "PAYLOAD_BASE" in s:
         return s
+
+    # 1. green screen marker right at entry
+    entry = "_Start:\n"
+    if entry not in s:
+        raise SystemExit("BootShim.S: _Start not found")
+    s = s.replace(
+        entry,
+        entry +
+        "  /* HakiOS dreamlte diagnostics: whole screen solid green = the boot shim is running */\n"
+        "  movz  x7, #0xCC00, lsl #16\n"
+        "  movz  w8, #0xFF00\n"
+        "  movz  x9, #0x43, lsl #12\n"
+        "  movk  x9, #0x0100, lsl #16\n"
+        "_PaintStartLoop:\n"
+        "  stp   x8, x8, [x7], #16\n"
+        "  subs  x9, x9, #16\n"
+        "  b.ne  _PaintStartLoop\n",
+        1,
+    )
+
+    # 2. payload copy + white marker before jumping into the FD
     needle = "  b.ne  _CopyLoop\n"
     if needle not in s:
         raise SystemExit("BootShim.S: _CopyLoop not found")
@@ -93,12 +158,77 @@ def bootshim_s(s):
         "\n"
         "_NoPayload:\n"
         "#endif\n"
+        "  /* HakiOS dreamlte diagnostics: whole screen solid white = FD + payload copied, jumping to the UEFI FD */\n"
+        "  movz  x7, #0xCC00, lsl #16\n"
+        "  movz  w8, #0xFFFF\n"
+        "  movk  w8, #0x00FF, lsl #16\n"
+        "  movz  x9, #0x43, lsl #12\n"
+        "  movk  x9, #0x0100, lsl #16\n"
+        "_PaintJumpLoop:\n"
+        "  stp   x8, x8, [x7], #16\n"
+        "  subs  x9, x9, #16\n"
+        "  b.ne  _PaintJumpLoop\n"
     )
     return s.replace(needle, needle + block, 1)
 
 
 def sec_c(s):
-    return s.replace("Project Silicium for %a %a\\n", "HakiOS UEFI (Mu-Silicium) for %a %a\\n")
+    s = s.replace("Project Silicium for %a %a\\n", "HakiOS UEFI (Mu-Silicium) for %a %a\\n")
+    if "PaintScreen" in s:
+        return s
+
+    # helper + SEC entry marker (dark green) + PlatformInitialize done (gray)
+    a = ("STATIC\nVOID\nSecMain (VOID)\n{\n  EFI_STATUS Status;\n\n"
+         "  // Do Platform Specific Initialization\n  PlatformInitialize ();\n")
+    if a not in s:
+        raise SystemExit("Sec.c: SecMain head not found")
+    b = (
+        "STATIC\nVOID\nPaintScreen (\n  IN UINT32 Color\n  )\n{\n"
+        "  volatile UINT32 *Fb = (volatile UINT32 *)(UINTN)0xCC000000ULL;\n"
+        "  UINTN           i;\n\n"
+        "  for (i = 0; i < 0x01043000ULL / 4; i++) {\n"
+        "    Fb[i] = Color;\n"
+        "  }\n"
+        "}\n\n"
+        "STATIC\nVOID\nSecMain (VOID)\n{\n  EFI_STATUS Status;\n\n"
+        "  PaintScreen (0x00008000);  // HakiOS: solid dark green = UEFI SEC entered\n\n"
+        "  // Do Platform Specific Initialization\n  PlatformInitialize ();\n\n"
+        "  PaintScreen (0x00808080);  // HakiOS: solid gray = PlatformInitialize done\n"
+    )
+    s = s.replace(a, b, 1)
+
+    # InitializeMemory done (dark gray)
+    a2 = ("  // Initialize Memory\n  Status = InitializeMemory ();\n"
+          "  if (EFI_ERROR (Status)) {\n    return;\n  }\n")
+    if a2 not in s:
+        raise SystemExit("Sec.c: InitializeMemory block not found")
+    s = s.replace(
+        a2,
+        a2 + "\n  PaintScreen (0x00404040);  // HakiOS: solid dark gray = InitializeMemory done\n",
+        1,
+    )
+
+    # DecompressFirstFv done (magenta)
+    a3 = ('  // Decompress all FVs\n  Status = DecompressFirstFv ();\n  if (EFI_ERROR (Status)) {\n'
+          '    DEBUG ((EFI_D_ERROR, "Failed to Decompress FV! Status = %r\\n", Status));\n    return;\n  }\n')
+    if a3 not in s:
+        raise SystemExit("Sec.c: DecompressFirstFv block not found")
+    s = s.replace(
+        a3,
+        a3 + "\n  PaintScreen (0x00FF00FF);  // HakiOS: solid magenta = FVs decompressed, loading DXE core\n",
+        1,
+    )
+
+    # LoadDxeCoreFromFv failed (red/blue)
+    a4 = '    DEBUG ((EFI_D_ERROR, "Failed to Load DXE Core! Status = %r\\n", Status));\n'
+    if a4 not in s:
+        raise SystemExit("Sec.c: LoadDxeCoreFromFv error line not found")
+    s = s.replace(
+        a4,
+        a4 + "    PaintScreen (0x00FF0000);  // HakiOS: solid red/blue = LoadDxeCoreFromFv failed\n",
+        1,
+    )
+    return s
 
 
 def dsc_inc(s):
@@ -123,10 +253,19 @@ def main():
     edit(os.path.join(root, "Silicon/Silicium/SiliciumPkg/Sec/Sec.c"), sec_c)
     edit(os.path.join(root, "Silicon/Silicium/SiliciumPkg/SiliciumPkg.dsc.inc"), dsc_inc)
     # sanity: the pieces are in place
-    s = open(os.path.join(bm, "BootManager.c"), "rb").read().decode("utf-8", "replace")
-    for needle in ("XnuLoader.h", "XnuLoaderMain ();"):
-        if needle not in s:
-            raise SystemExit("apply-hakios-uefi: verification failed, %r missing" % needle)
+    checks = [
+        (os.path.join(bm, "BootManager.c"), ("XnuLoader.h", "XnuLoaderMain ();", "XnuPaintScreen (0x00FFFF00)",
+                                             "XnuPaintScreen (0x00FF0000)", "XnuPaintScreen (0x00FF8000)")),
+        (os.path.join(root, "Silicon/Silicium/SiliciumPkg/Sec/Sec.c"),
+         ("PaintScreen (0x00008000)", "PaintScreen (0x00808080)", "PaintScreen (0x00404040)",
+          "PaintScreen (0x00FF00FF)")),
+        (os.path.join(root, "BootShim/BootShim.S"), ("_PaintStartLoop", "_PaintJumpLoop", "_PayloadLoop")),
+    ]
+    for path, needles in checks:
+        text = open(path, "rb").read().decode("utf-8", "replace")
+        for needle in needles:
+            if needle not in text:
+                raise SystemExit("apply-hakios-uefi: verification failed, %r missing in %s" % (needle, path))
     print("apply-hakios-uefi: OK")
 
 

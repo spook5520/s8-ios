@@ -142,8 +142,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 ci/apply-hakios-uefi.py Mu-Silicium
-          grep -n "XnuLoader" Mu-Silicium/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c Mu-Silicium/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf
-          grep -n "PAYLOAD_BASE" Mu-Silicium/BootShim/BootShim.S | head -5
+          grep -n "XnuLoader\|XnuPaintScreen" Mu-Silicium/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c Mu-Silicium/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf
+          grep -n "PaintScreen" Mu-Silicium/Silicon/Silicium/SiliciumPkg/Sec/Sec.c
+          grep -n "PAYLOAD_BASE\|_PaintStartLoop\|_PaintJumpLoop" Mu-Silicium/BootShim/BootShim.S | head -8
+          grep -n "XNU_LOG_PARTITION" Mu-Silicium/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/XnuLoader.h
 
       - name: Python requirements + nasm extdep
         run: |

@@ -3,9 +3,10 @@
 
   Runs when BDS finds nothing to boot. Collects what the real loader will need
   (exception level, CPU feature registers, framebuffer, memory map, payload),
-  writes it as text to the raw "logdump" partition so it can be read back from
-  Android over adb, and cold-resets. Nothing is shown to the user on purpose:
-  the phone is driven unattended.
+  writes it as text to a raw partition (on dreamlte: CACHE, the S8 has no
+  "logdump") so it can be read back from Android/TWRP over adb, and cold-resets.
+  The screen is painted solid colours along the way as a coarse progress marker
+  that survives even when no log partition is reachable.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -27,6 +28,56 @@
 
 #define LOG_SIZE  SIZE_256KB
 
+//
+// Screen markers.  dreamlte: the bootloader framebuffer at 0xCC000000
+// ("Display Reserved" in the UEFI memory map, 1440 x 2960 x 4 bytes).
+// BootShim.S and Sec.c paint the earlier stages with the same palette
+// (see ci/apply-hakios-uefi.py).
+//
+#define XNU_FB_BASE          0xCC000000ULL
+#define XNU_FB_SIZE          0x01043000ULL
+
+#define XNU_COLOR_WHITE      0x00FFFFFFU
+#define XNU_COLOR_GREEN      0x0000FF00U
+#define XNU_COLOR_DARKGREEN  0x00008000U
+#define XNU_COLOR_LIGHTGREEN 0x0080FF80U
+#define XNU_COLOR_GRAY       0x00808080U
+#define XNU_COLOR_DARKGRAY   0x00404040U
+#define XNU_COLOR_MAGENTA    0x00FF00FFU
+#define XNU_COLOR_PURPLE     0x00800080U
+#define XNU_COLOR_PINK       0x00FF80FFU
+#define XNU_COLOR_YELLOWCYAN 0x00FFFF00U
+#define XNU_COLOR_REDBLUE    0x00FF0000U
+#define XNU_COLOR_ORANGESKY  0x00FF8000U
+
+/**
+  Fill the display with one solid colour.
+
+  @param[in] Color  Pixel value as 0x00RRGGBB (red and blue swap if the panel
+                    format is the other way around; the palette is chosen so
+                    the markers stay distinguishable either way).
+**/
+VOID
+XnuPaintScreen (
+  IN UINT32 Color
+  )
+{
+  volatile UINT32 *Fb;
+  UINTN            Count;
+  UINTN            i;
+
+  if (Color == 0) {
+    return;
+  }
+
+  Fb    = (volatile UINT32 *)(UINTN)XNU_FB_BASE;
+  Count = XNU_FB_SIZE / sizeof (UINT32);
+  for (i = 0; i < Count; i += 2) {
+    Fb[i]     = Color;
+    Fb[i + 1] = Color;
+  }
+}
+
 STATIC CHAR8  *mLog;
 STATIC UINTN   mLogLen;
 
@@ -35,7 +86,8 @@ VOID
 EFIAPI
 Log (
   IN CONST CHAR8 *Format,
-  ...)
+  ...
+  )
 {
   VA_LIST Marker;
 
@@ -53,7 +105,8 @@ Log (
 STATIC
 EFI_BLOCK_IO_PROTOCOL *
 FindPartition (
-  IN CONST CHAR16 *Name)
+  IN CONST CHAR16 *Name
+  )
 {
   EFI_STATUS  Status;
   EFI_HANDLE *Handles;
@@ -84,6 +137,59 @@ FindPartition (
   }
 
   return NULL;
+}
+
+STATIC
+EFI_BLOCK_IO_PROTOCOL *
+FindLogPartition (VOID)
+{
+  STATIC CONST CHAR16 *Candidates[] = { L"CACHE", L"cache", L"CP_DEBUG", L"cp_debug" };
+  EFI_BLOCK_IO_PROTOCOL *BlockIo;
+  UINTN                  i;
+
+  for (i = 0; i < ARRAY_SIZE (Candidates); i++) {
+    BlockIo = FindPartition (Candidates[i]);
+    if (BlockIo != NULL) {
+      return BlockIo;
+    }
+  }
+
+  return NULL;
+}
+
+STATIC
+VOID
+LogPartitions (VOID)
+{
+  EFI_STATUS                   Status;
+  EFI_HANDLE                  *Handles;
+  UINTN                        Count;
+  EFI_PARTITION_INFO_PROTOCOL *Info;
+  CHAR8                        Name[37];
+  UINTN                        i;
+  UINTN                        k;
+
+  Log ("[partitions]\n");
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiPartitionInfoProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status)) {
+    Log ("locate=%r\n", Status);
+    return;
+  }
+
+  for (i = 0; i < Count && i < 100; i++) {
+    if (EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiPartitionInfoProtocolGuid, (VOID **)&Info))) {
+      continue;
+    }
+    if (Info->Type != PARTITION_TYPE_GPT) {
+      continue;
+    }
+    for (k = 0; k < 36; k++) {
+      Name[k] = (CHAR8)Info->Info.Gpt.PartitionName[k];
+    }
+    Name[36] = 0;
+    Log ("%d: %a\n", (INT32)i, Name);
+  }
 }
 
 STATIC
@@ -214,12 +320,15 @@ FlushLog ()
   UINTN                  BlockSize;
   UINTN                  WriteSize;
 
-  BlockIo = FindPartition (XNU_LOG_PARTITION);
-  if (BlockIo == NULL) {
+  BlockIo = FindLogPartition ();
+  if (BlockIo == NULL || BlockIo->Media == NULL) {
     return;
   }
 
   BlockSize = BlockIo->Media->BlockSize;
+  if (BlockSize == 0) {
+    BlockSize = 512;
+  }
   WriteSize = ALIGN_VALUE (mLogLen + 1, BlockSize);
 
   Status = BlockIo->WriteBlocks (BlockIo, BlockIo->Media->MediaId, 0, WriteSize, mLog);
@@ -238,10 +347,17 @@ VOID
 StartPayloadLoader ()
 {
   XNU_PAYLOAD_HEADER *Header = (XNU_PAYLOAD_HEADER *)XNU_PAYLOAD_BASE;
+  XNU_PAYLOAD_ENTRY  *Entry;
   UINT8              *Cursor;
   UINT8              *End;
+  EFI_HANDLE          Handle;
+  EFI_STATUS          Status;
 
+  Log ("[loader] base=%lx magic=%08x size=%x\n", (UINT64)XNU_PAYLOAD_BASE, Header->Magic, Header->Size);
   if (Header->Magic != XNU_PAYLOAD_MAGIC || Header->Size > XNU_PAYLOAD_MAX_SIZE) {
+    Log ("[loader] bad payload header\n");
+    FlushLog ();
+    XnuPaintScreen (XNU_COLOR_REDBLUE);
     return;
   }
 
@@ -249,24 +365,33 @@ StartPayloadLoader ()
   End    = Cursor + Header->Size;
 
   while (Cursor + sizeof (XNU_PAYLOAD_ENTRY) <= End) {
-    XNU_PAYLOAD_ENTRY *Entry = (XNU_PAYLOAD_ENTRY *)Cursor;
+    Entry = (XNU_PAYLOAD_ENTRY *)Cursor;
 
     if (Entry->Name[0] == 0) {
       break;
     }
 
+    Log ("[loader] entry %a size=%x\n", Entry->Name, Entry->Size);
+
     if (AsciiStrnCmp (Entry->Name, "loader.efi", sizeof (Entry->Name)) == 0) {
-      EFI_HANDLE Handle;
-
-      if (!EFI_ERROR (gBS->LoadImage (FALSE, gImageHandle, NULL, Entry + 1, Entry->Size, &Handle))) {
-        gBS->StartImage (Handle, NULL, NULL);
+      Handle = NULL;
+      Status = gBS->LoadImage (FALSE, gImageHandle, NULL, Entry + 1, Entry->Size, &Handle);
+      Log ("[loader] LoadImage -> %r handle=%lx\n", Status, (UINT64)(UINTN)Handle);
+      FlushLog ();
+      if (!EFI_ERROR (Status)) {
+        Status = gBS->StartImage (Handle, NULL, NULL);
+        Log ("[loader] StartImage -> %r\n", Status);
+        FlushLog ();
       }
-
       return;
     }
 
     Cursor += sizeof (XNU_PAYLOAD_ENTRY) + ALIGN_VALUE (Entry->Size, 16);
   }
+
+  Log ("[loader] loader.efi entry not found\n");
+  FlushLog ();
+  XnuPaintScreen (XNU_COLOR_YELLOWCYAN);
 }
 
 VOID
@@ -274,31 +399,49 @@ XnuLoaderMain ()
 {
   EFI_TIME Time;
 
-  // Normally does not return
-  StartPayloadLoader ();
+  // Solid pink: the BDS hook reached XnuLoaderMain.
+  XnuPaintScreen (XNU_COLOR_PINK);
 
   mLog = AllocateZeroPool (LOG_SIZE);
-  if (mLog != NULL) {
-    Log ("== XNULOADER LOG v1 ==\n");
-
-    if (!EFI_ERROR (gRT->GetTime (&Time, NULL))) {
-      Log ("time=%04d-%02d-%02d %02d:%02d:%02d\n", Time.Year, Time.Month, Time.Day, Time.Hour, Time.Minute, Time.Second);
-    }
-
-    FlushLog ();
-    LogCpu ();
-    FlushLog ();
-    LogDisplay ();
-    FlushLog ();
-    LogMemoryMap ();
-    FlushLog ();
-    LogPayload ();
-    FlushLog ();
-    LogPersistence ();
-    Log ("== END ==\n");
-    FlushLog ();
+  if (mLog == NULL) {
+    gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+    CpuDeadLoop ();
   }
 
-  // The phone is unattended: always come back to Android.
+  mLogLen = 0;
+  Log ("== XNULOADER LOG v2 ==\n");
+  if (!EFI_ERROR (gRT->GetTime (&Time, NULL))) {
+    Log ("time=%04d-%02d-%02d %02d:%02d:%02d\n", Time.Year, Time.Month, Time.Day, Time.Hour, Time.Minute, Time.Second);
+  }
+  FlushLog ();
+
+  LogCpu ();
+  FlushLog ();
+
+  LogPartitions ();
+  FlushLog ();
+
+  LogDisplay ();
+  FlushLog ();
+
+  LogMemoryMap ();
+  FlushLog ();
+
+  LogPayload ();
+  FlushLog ();
+
+  LogPersistence ();
+  FlushLog ();
+
+  // Start the real loader from the payload (does not return when it works).
+  StartPayloadLoader ();
+
+  // It came back: loader.efi was not started.  Solid light green.
+  Log ("== StartPayloadLoader returned ==\n");
+  FlushLog ();
+  XnuPaintScreen (XNU_COLOR_LIGHTGREEN);
+
+  // The phone is unattended: always come back.
   gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+  CpuDeadLoop ();
 }
