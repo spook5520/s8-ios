@@ -729,14 +729,28 @@ __asm__ (
 __attribute__((noreturn)) static void
 jump_to_kernel(uint64_t entry, uint64_t boot_args_pa)
 {
+	/*
+	 * fix27: the stack clean below used to run to sp + 0x4000, past the top of the UEFI stack region (0xc9200000 +
+	 * 0x40000 on the S8): its last lines were unmapped and the dc cvac faulted (fix26: elr 0x12de0, far 0xc9240000).
+	 * Clamp the end to the last page the firmware's page tables map.
+	 */
+	uint64_t sp = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+	uint64_t start = (sp - 0x400) & ~63ULL, end = start + 0x4000;
+	uint64_t mapped_end = start & ~0xFFFULL;
+
+	while (mapped_end < end && pa_translates(mapped_end)) {
+		mapped_end += 0x1000;
+	}
+	if (mapped_end < end) {
+		end = mapped_end;
+	}
+
 	__asm__ volatile (
                 "msr daifset, #0xf\n"
                 /* Last thing before the MMU goes off: write this stack back to RAM
                  * (dirty cache lines do not survive, and we come back to this frame). */
-                "mov x2, sp\n"
-                "sub x2, x2, #0x400\n"
-                "bic x2, x2, #63\n"
-                "add x3, x2, #0x4000\n"
+                "mov x2, %2\n"
+                "mov x3, %3\n"
                 "1: dc cvac, x2\n"
                 "add x2, x2, #64\n"
                 "cmp x2, x3\n"
@@ -753,7 +767,7 @@ jump_to_kernel(uint64_t entry, uint64_t boot_args_pa)
                 "isb\n"
                 "mov x0, %1\n"
                 "br %0\n"
-                : : "r" (entry), "r" (boot_args_pa) : "x0", "x2", "x3");
+                : : "r" (entry), "r" (boot_args_pa), "r" (start), "r" (end) : "x0", "x2", "x3");
 	__builtin_unreachable();
 }
 
