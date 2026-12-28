@@ -304,37 +304,42 @@ irq_low(void)
 /* ---- the chip's supplies, switched off and on ---- */
 
 /*
- * LDO35 (tsp_io, 1.8 V) and LDO43 (tsp_avdd, 3.0 V) of the S2MPS18, as on the S9 and S9+ (the phone's device tree).
- * Their control registers are 0x6C and 0x74; bits 7:6 are the on mode (0xC0).
+ * The chip's two supplies, read and cycled through ACPM (drivers/soc/exynos/hakios.exynos_acpm.c).
+ * On the S8 (dreamlte, Exynos 8895) the PMIC is an S2MPS17 and the vendor's dreamlte.dt names its
+ * LDO34 "tsp_io" (1.8 V) and LDO35 "tsp_avdd" (3.0 V); S2MPS17's LDO32 is 0x5D and LDO33 0x5E in
+ * hakios.cs47l93.c, so LDO34 is 0x5F and LDO35 is 0x60. On the S9/S9+ (Exynos 9810) they are the
+ * S2MPS18's LDO35 (0x6C) and LDO43 (0x74). Bits 7:6 are the on mode (0xC0).
  *
- * Why this exists: the mainline Linux port to the S9+ (github.com/SheroAbi/galaxy-s9plus-mainline-linux, s9p-acpm.c;
- * GPL, read for these facts) finds the controller dead after the hand-over from the previous boot stage, until it
- * sees a power-on reset.
+ * The mainline Linux port to the S9+ (github.com/SheroAbi/galaxy-s9plus-mainline-linux, s9p-acpm.c;
+ * GPL, read for these facts) finds the controller dead after the hand-over from the previous boot stage,
+ * until it sees a power-on reset.
  */
-#define LDO35_CTRL              0x6c    /* tsp_io */
-#define LDO43_CTRL              0x74    /* tsp_avdd */
+#ifdef EXYNOS_TOUCH_HSI2C_PA
+#define LDO_IO_CTRL             0x5f    /* S2MPS17 LDO34: tsp_io */
+#define LDO_AVDD_CTRL           0x60    /* S2MPS17 LDO35: tsp_avdd */
+#define LDO_IO_NAME             "LDO34"
+#define LDO_AVDD_NAME           "LDO35"
+#else
+#define LDO_IO_CTRL             0x6c    /* S2MPS18 LDO35: tsp_io */
+#define LDO_AVDD_CTRL           0x74    /* S2MPS18 LDO43: tsp_avdd */
+#define LDO_IO_NAME             "LDO35"
+#define LDO_AVDD_NAME           "LDO43"
+#endif
 #define LDO_ON_MODE             0xc0
 #define LDO_OFF_MS              2000
 #define LDO_AVDD_TO_DVDD_MS     4       /* sec_ts_power(): off, AVDD, then 4 ms, then DVDD */
 #define LDO_DVDD_TO_AVDD_MS     1       /* ... on, DVDD, then 1 ms, then AVDD */
 
 /*
- * Set one of the two supplies, through ACPM (drivers/soc/exynos/hakios.exynos_acpm.c). Only those bits of only those
- * two registers are written, and each is read back.
+ * Set one of the two supplies, through ACPM. Only those bits of only those two registers are written,
+ * and each is read back.
  */
-#ifdef EXYNOS_TOUCH_HSI2C_PA
-static bool
-power_cycle(void)
-{
-	return false;
-}
-#else
 static bool
 ldo_set(uint8_t reg, bool on)
 {
 	uint8_t v = 0;
 
-	if (reg != LDO35_CTRL && reg != LDO43_CTRL) {
+	if (reg != LDO_IO_CTRL && reg != LDO_AVDD_CTRL) {
 		return false;           /* nothing else of the PMIC, ever */
 	}
 	if (hakios_acpm_pmic_update(HAKIOS_ACPM_PMIC_PMIC, reg, on ? LDO_ON_MODE : 0, LDO_ON_MODE) != 0 ||
@@ -350,35 +355,35 @@ ldo_set(uint8_t reg, bool on)
 }
 
 /*
- * Off for LDO_OFF_MS, then on, in Android's order (sec_ts.c sec_ts_power()): LDO43 off, 4 ms, LDO35 off; then
- * LDO35 on, 1 ms, LDO43 on. The I/O supply goes off only once the analog one has: never the chip's analog side
+ * Off for LDO_OFF_MS, then on, in Android's order (sec_ts.c sec_ts_power()): AVDD off, 4 ms, IO off; then
+ * IO on, 1 ms, AVDD on. The I/O supply goes off only once the analog one has: never the chip's analog side
  * powered with its I/O side not. Both come back on whatever happened above: never leave the touch unpowered.
  */
 static bool
 power_cycle(void)
 {
-	uint8_t l35 = 0, l43 = 0;
+	uint8_t io = 0, avdd = 0;
 	bool ok;
 
 	if (!hakios_acpm_init(say)) {
 		say("s6sy761: no ACPM: its supplies cannot be switched\n");
 		return false;
 	}
-	(void)hakios_acpm_pmic_read(HAKIOS_ACPM_PMIC_PMIC, LDO35_CTRL, &l35);
-	(void)hakios_acpm_pmic_read(HAKIOS_ACPM_PMIC_PMIC, LDO43_CTRL, &l43);
-	say("s6sy761: its supplies: LDO35 %02x, LDO43 %02x; off for %u ms, then on\n", l35, l43, LDO_OFF_MS);
-	ok = ldo_set(LDO43_CTRL, false);
+	(void)hakios_acpm_pmic_read(HAKIOS_ACPM_PMIC_PMIC, LDO_IO_CTRL, &io);
+	(void)hakios_acpm_pmic_read(HAKIOS_ACPM_PMIC_PMIC, LDO_AVDD_CTRL, &avdd);
+	say("s6sy761: its supplies: %s %02x, %s %02x; off for %u ms, then on\n", LDO_IO_NAME, io, LDO_AVDD_NAME, avdd,
+	    LDO_OFF_MS);
+	ok = ldo_set(LDO_AVDD_CTRL, false);
 	if (ok) {
 		delay_for_interval(LDO_AVDD_TO_DVDD_MS, NSEC_PER_MSEC);
-		ok = ldo_set(LDO35_CTRL, false);
+		ok = ldo_set(LDO_IO_CTRL, false);
 	}
 	delay_for_interval(LDO_OFF_MS, NSEC_PER_MSEC);
-	ok = ldo_set(LDO35_CTRL, true) && ok;
+	ok = ldo_set(LDO_IO_CTRL, true) && ok;
 	delay_for_interval(LDO_DVDD_TO_AVDD_MS, NSEC_PER_MSEC);
-	ok = ldo_set(LDO43_CTRL, true) && ok;
+	ok = ldo_set(LDO_AVDD_CTRL, true) && ok;
 	return ok;
 }
-#endif
 
 /* ---- the steps ---- */
 
@@ -404,6 +409,14 @@ touch_thread(void *arg, __unused wait_result_t wr_)
 		goto out;
 	}
 	say("s6sy761: the IRQ pin: CON %x, %s\n", rd(alive, GPA1) & 0xf, irq_low() ? "low (events waiting)" : "high");
+	if (hakios_acpm_init(say)) {
+		uint8_t io = 0, avdd = 0;
+
+		(void)hakios_acpm_pmic_read(HAKIOS_ACPM_PMIC_PMIC, LDO_IO_CTRL, &io);
+		(void)hakios_acpm_pmic_read(HAKIOS_ACPM_PMIC_PMIC, LDO_AVDD_CTRL, &avdd);
+		say("s6sy761: its supplies: %s %02x, %s %02x (%s)\n", LDO_IO_NAME, io, LDO_AVDD_NAME, avdd,
+		    (io & LDO_ON_MODE) == LDO_ON_MODE && (avdd & LDO_ON_MODE) == LDO_ON_MODE ? "both on" : "not both on");
+	}
 	if (++step >= steps) {
 		goto out;
 	}
@@ -448,7 +461,8 @@ touch_thread(void *arg, __unused wait_result_t wr_)
 	}
 	if (error != 0) {
 		say("s6sy761: no answer (INT_STAT %x): the bus is not working, or the chip has no power (its supplies are "
-		    "the PMIC's LDO35 and LDO43%s)\n", error, ldo_cycles ? ", cycled without effect" : "; s6sy761_ldo=0 left them");
+		    "the PMIC's %s and %s%s)\n", error, LDO_IO_NAME, LDO_AVDD_NAME,
+		    ldo_cycles ? ", cycled without effect" : "; s6sy761_ldo=0 left them");
 		goto out;
 	}
 	say("s6sy761: boot status %x (%s)\n", answer[0], answer[0] == BOOT_APPLICATION ? "its firmware runs" :
