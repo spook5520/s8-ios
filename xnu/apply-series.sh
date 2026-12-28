@@ -19,7 +19,12 @@ BASEID=$(OS_PROFILE_QUIET=1 python3 "$HERE/../tools/os-profile.py" get base)
 mkdir -p "$(dirname "$DIR")"
 DIR=$(cd "$(dirname "$DIR")" && pwd)/$(basename "$DIR")
 trap 'echo "apply-series.sh: failed; removing the incomplete $DIR" >&2; rm -rf "$DIR"' ERR
-# Scion-Project/xnu at the profile's commit: Apple's tag with the imports, Scion's changes and what its scripts stage, as commits
+# Scion-Project/xnu at the profile's commit: Apple's tag with the imports, Scion's changes and what its scripts stage, as commits.
+# The STARLTE profiles take fork_copy after their patches: the S8+ port's ios27 patch carries its own copies of the five shared
+# drivers it changes (bsd/dev/hakios.ssp.c, bsd/dev/hakios.bcm4361_bt.c, iokit/Kernel/hakios.bt_node.cpp, hakios.m2m_core.h,
+# hakios.m2m_scaler.cpp), so copying them first would collide with the patch's new-file hunks.
+MACHINE_CONFIG=$(_scion_profile_get machine || true)
+[ "$MACHINE_CONFIG" = STARLTE ] && export FORK_SKIP_COPY=1
 fork_checkout "$DIR"
 # This repository's patches for the 12377 base, applied in name order on the fork's tree (xnu/12377/*.patch): what the fork's
 # series does not carry yet. linux-makefile.patch: the Makefile and MakeInc.top ask /usr/sbin/sysctl for hw.physicalcpu,
@@ -28,7 +33,6 @@ fork_checkout "$DIR"
 # The *-starlte-* ones are the Exynos 8895 boards' (Galaxy S8/S8+ on the STARLTE machine layer): the S8+ port's ios27 patch
 # (Cypsix/s8plus-ios, ios27/kernel/s8plus-ios27.patch, against this fork commit) and this repository's dreamlte additions
 # (bsd/dev/dream_s6sy761.c, IOKitBSDInit.cpp, the 8895 SoC header); only a profile whose machine is STARLTE takes them.
-MACHINE_CONFIG=$(_scion_profile_get machine || true)
 for _p in "$HERE"/12377/*.patch; do
 	[ -f "$_p" ] || continue
 	case "$(basename "$_p")" in
@@ -36,15 +40,19 @@ for _p in "$HERE"/12377/*.patch; do
 	esac
 	(cd "$DIR" && git apply "$_p") || { echo "apply-series.sh: $_p does not apply to the fork's tree" >&2; false; }
 done
-# the ios-27 kernel's driver overlay (ios27/kernel/drivers/<path in the tree>): the files of the 8895 boards' drivers that differ
-# from the ones fork_copy took, laid over them; the S8+ port's (Cypsix/s8plus-ios, ios27/kernel/drivers) for the STARLTE profiles
-if [ "$MACHINE_CONFIG" = STARLTE ] && [ -d "$HERE/../ios27/kernel/drivers" ]; then
-	(cd "$HERE/../ios27/kernel/drivers" && find . -type f) | while read -r _f; do
-		_f=${_f#./}
-		mkdir -p "$DIR/$(dirname "$_f")"
-		cp -p "$HERE/../ios27/kernel/drivers/$_f" "$DIR/$_f"
-		echo "/$_f" >> "$DIR/.git/info/exclude"
-	done
+# the STARLTE profiles: the rest of fork_copy, where the patches left nothing (fork_copy_files keep), and then the ios-27 kernel's
+# driver overlay (ios27/kernel/drivers/<path in the tree>): the files of the 8895 boards' drivers that differ from the ones
+# fork_copy took, laid over them; the S8+ port's (Cypsix/s8plus-ios, ios27/kernel/drivers)
+if [ "$MACHINE_CONFIG" = STARLTE ]; then
+	(cd "$DIR" && fork_copy_files keep) || false
+	if [ -d "$HERE/../ios27/kernel/drivers" ]; then
+		(cd "$HERE/../ios27/kernel/drivers" && find . -type f) | while read -r _f; do
+			_f=${_f#./}
+			mkdir -p "$DIR/$(dirname "$_f")"
+			cp -p "$HERE/../ios27/kernel/drivers/$_f" "$DIR/$_f"
+			echo "/$_f" >> "$DIR/.git/info/exclude"
+		done
+	fi
 fi
 NDRIVERS=0
 if [ "$(_scion_profile_get drivers || true)" = none ]; then
