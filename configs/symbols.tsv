@@ -375,6 +375,9 @@ MAX77705_USBSW	arg	max77705_usbsw	Audio and battery	k	hakios.max77705.c
 MAX77705_WDT	arg	max77705_wdt	Audio and battery	k	hakios.max77705.c	the charger's watchdog kicked, only while it is on (see the top of this file)
 MAX98512	arg	max98512	Audio and battery	k	hakios.max98512.c	a look: the bus brought up (its clocks, the USI, the pins), both chips' revisions and registers
 MAX98512_GAIN	arg	max98512_gain	Audio and battery	k	hakios.max98512.c	the bottom speaker's gain at start, 1 to 5 (+3 to +15 dB; 1); the top one's is always 1
+MAX98506	arg	max98506	Audio and battery	k	hakios.max98506.c	the Galaxy S8's speaker amplifier (MAX98506 on PERIC1 HSI2C0), handed to ABOX's UAIF4 (max98506=N: 1 a look, 2 set up and muted, 3 turned on and off by UAIF4's start and stop)
+MAX98506_BOOST	arg	max98506_boost	Audio and battery	k	hakios.max98506.c	the boost voltage nibble [7:4] (0)
+MAX98506_GAIN	arg	max98506_gain	Audio and battery	k	hakios.max98506.c	the speaker gain, 0 to 20 (0)
 MC_CE	arg	mc_ce	User space	k	mc_ce.c	
 MD0	arg	md0	User space	k	1101-virtio-disk-as-md0.patch	
 MEDIAMTL	arg	mediamtl	User space	u	inject_media.c	
