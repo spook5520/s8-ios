@@ -313,7 +313,10 @@ diag_line_wanted(const char *s, uint64_t n)
 		"bt: patched", "brcmfmac: 5: THE GIC", "en0:",
 		/* fix92: the microphone (abox_mictest / abox_mic) had no line of its own in the digest: fix91's
 		 * file could not say whether the codec's AIF1 came up, when the recording began or what it held */
-		"abox: rec", "abox: 8: mictest", "cs47l93: 6:", "AIF1"
+		"abox: rec", "abox: 8: mictest", "cs47l93: 6:", "AIF1",
+		/* fix94: steps 4 and 5 were low-priority keys and lost the budget to the must lines; they hold the codec's
+		 * clocks and the IN3L/DMIC registers (IN3_MODE 1: the difference between the microphone and line noise) */
+		"cs47l93: 4:", "cs47l93: 5:", "cs47l93: the audio codec"
 	};
 
 	static const char *const keys[] = {
@@ -324,14 +327,17 @@ diag_line_wanted(const char *s, uint64_t n)
 		"psci: cpu", "stage 3", "CPU_ON uses", "ufs: own:", "ufs: nufs:",
 		"private/var", "HFS Plus", "data volume", "kept between boots",
 		"abox: step", "stream_start", "cs47l93: ID", "cs47l93: booted", "cs47l93: 3: the jack",
-		/* fix93: the codec's steps 4 and 5 (its clocks, the DMIC supply/IN3L registers) and the step count */
-		"cs47l93: 4:", "cs47l93: 5:", "cs47l93: the audio codec", "INPUT_ENABLES_STATUS",
 		/* fix92: the UAIF0/WDMA1 register writes, and the line whose tail a mid-line head used to cut */
 		"band limit", "UAIF0", "WDMA1"
 	};
 	static const char *const skip[] = {
 		"com.apple.xpc.launchd|",
-		"panic_trace: PE_arm_debug_enable_trace"
+		"panic_trace: PE_arm_debug_enable_trace",
+		/* fix94: "hakios:" matched dozens of "hakios: input: the event server asks for property ..." lines and
+		 * filled the key budget; cs47l93's step 4/5 lines (the codec's clocks, the DMIC supply/IN3L registers)
+		 * never got in. Skip that chatter (and the msgbuf dumps) so a key match is a line that says something. */
+		"hakios: input: the event server",
+		"brcmfmac: lx: msgbuf:"
 	};
 	int want = 0;
 
