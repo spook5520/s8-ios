@@ -1,0 +1,122 @@
+# SPDX-License-Identifier: MIT-0
+# xnu-12377 (iOS 26 / 27 base, Darwin 25.5) on a GitHub-hosted Ubuntu runner: the Linux path of
+# docs/two-bases.md. The ios-26 profile builds the pristine base + Scion's changes for VMAPPLE;
+# it is the smoke test of the toolchain (theos cctools + an iPhoneOS 26 SDK + the macOS 26.1
+# DriverKit headers) before a dreamlte machine layer is added on this base.
+# Nothing of Apple's is committed: the SDK and the macOS SDK are fetched by the runner.
+name: xnu27-linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'OS profile (ios-26 or ios-27)'
+        default: 'ios-26'
+        required: false
+      machine:
+        description: 'Machine config override (empty: the profile machine)'
+        default: ''
+        required: false
+
+env:
+  THEOS: /home/runner/theos
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  kernel:
+    name: kernel (xnu-12377, Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Disk
+        run: df -h /
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential clang lld llvm flex bison m4 perl python3 python3-venv \
+            autoconf automake libtool xz-utils git curl ca-certificates rsync zip unzip \
+            pkg-config libssl-dev libncurses-dev libbsd-dev uuid-dev libtinfo6 zlib1g-dev cpio gettext
+
+      - name: Theos + Linux cctools + iPhoneOS 16.5 SDK
+        run: bash ci/setup-theos.sh
+
+      - name: iPhoneOS 26 SDK (for the xnu-12377 base)
+        run: |
+          set -euo pipefail
+          mkdir -p "$THEOS/sdks"
+          rm -rf "$THEOS/sdks-ios26"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/xybp888/iOS-SDKs.git "$THEOS/sdks-ios26"
+          git -C "$THEOS/sdks-ios26" sparse-checkout set iPhoneOS26.0.sdk
+          test -d "$THEOS/sdks-ios26/iPhoneOS26.0.sdk/usr/include"
+          ln -sfn "$THEOS/sdks-ios26/iPhoneOS26.0.sdk" "$THEOS/sdks/iPhoneOS26.0.sdk"
+          ls -la "$THEOS/sdks/"
+
+      - name: Kernel tree (xnu/apply.sh)
+        env:
+          OS_PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          bash xnu/apply.sh
+          ls -la xnu-src/ || true
+
+      - name: xnu-deps stage 1 (host tools, SDK, libdispatch sources)
+        env:
+          OS_PROFILE: ${{ inputs.profile }}
+        run: bash xnu-deps/setup.sh --stage1
+
+      - name: xnu-deps stage 2 (libfirehose_kernel.a)
+        env:
+          OS_PROFILE: ${{ inputs.profile }}
+        run: |
+          set -o pipefail
+          if bash xnu-deps/setup.sh --stage2 2>&1 | tee xnu-stage2.log; then exit 0; fi
+          echo "::group::xnu-deps/exporthdrs.log"
+          tail -n 200 xnu-deps/exporthdrs.log 2>/dev/null || true
+          echo "::endgroup::"
+          exit 1
+
+      - name: Build kernel
+        env:
+          OS_PROFILE: ${{ inputs.profile }}
+          MACHINE: ${{ inputs.machine }}
+        run: bash tools/make-kernel.sh -j"$(nproc)"
+
+      - name: Verify kernel
+        run: |
+          set -euo pipefail
+          ls -l hakios-kernel || true
+          file hakios-kernel || true
+          sha256sum hakios-kernel 2>/dev/null | tee hakios-kernel.sha256 || true
+          tail -5 xnu-build.log || true
+
+      - name: Debug logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-debug-logs
+          path: |
+            xnu-stage2.log
+            xnu-deps/exporthdrs.log
+            xnu-deps/mig-build.log
+            xnu-deps/tcsh-build.log
+            xnu-build.log
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kernel
+          path: |
+            hakios-kernel
+            hakios-kernel.sha256
+            xnu-build.log
+          compression-level: 1
+          if-no-files-found: ignore
