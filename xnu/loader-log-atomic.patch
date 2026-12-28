@@ -1,0 +1,71 @@
+--- a/osfmk/arm64/loader_return.c
++++ b/osfmk/arm64/loader_return.c
+@@ -156,6 +156,16 @@
+ 	__builtin_arm_wsr64("DAIF", daif);
+ }
+ 
++/* loader_log_putc() for a caller that already holds loader_log_lock: no lock, no interrupt masking */
++static void
++loader_log_putc_held(char c)
++{
++	if (c == '\r') {
++		return;
++	}
++	loader_log_put_locked(c);
++}
++
+ /*
+  * A whole line at once, under the lock: lines written from several processors at the same time
+  * (tools/latency.py's "tl:" lines, a frame's on one and a touch's on another) are not mixed up.
+@@ -455,9 +465,27 @@
+ loader_log_vprintf(const char *fmt, va_list *ap)
+ {
+ 	va_list copy;
++	uint64_t daif;
++	bool locked = false;
+ 
+ 	va_copy(copy, *ap);
+-	_doprnt(fmt, &copy, loader_log_putc, 16);
++	/*
++	 * The whole formatted text under the lock. loader_log_putc() takes and drops it for every
++	 * character, so a kprintf line could be split in the middle by a line written whole with
++	 * loader_log_line() (fix90's quiet /dev/console forwarding) or by another processor's
++	 * kprintf: fix89 and fix90 both recorded
++	 * "Setting scheduler priority decay band li=== 38 checks, 0 failed ===".
++	 */
++	daif = __builtin_arm_rsr64("DAIF");
++	__builtin_arm_wsr("DAIFSet", DAIFSC_IRQF | DAIFSC_FIQF);
++	for (uint32_t tries = 0; !locked && tries < 10000000; tries++) {
++		locked = os_atomic_cmpxchg(&loader_log_lock, 0, 1, acquire);
++	}
++	_doprnt(fmt, &copy, loader_log_putc_held, 16);
++	if (locked) {
++		os_atomic_store(&loader_log_lock, 0, release);
++	}
++	__builtin_arm_wsr64("DAIF", daif);
+ 	va_end(copy);
+ }
+ 
+@@ -465,9 +493,21 @@
+ loader_log_printf(const char *fmt, ...)
+ {
+ 	va_list ap;
++	uint64_t daif;
++	bool locked = false;
+ 
+ 	va_start(ap, fmt);
+-	_doprnt(fmt, &ap, loader_log_putc, 16);
++	/* (the same as loader_log_vprintf above: one line, one hold of the lock) */
++	daif = __builtin_arm_rsr64("DAIF");
++	__builtin_arm_wsr("DAIFSet", DAIFSC_IRQF | DAIFSC_FIQF);
++	for (uint32_t tries = 0; !locked && tries < 10000000; tries++) {
++		locked = os_atomic_cmpxchg(&loader_log_lock, 0, 1, acquire);
++	}
++	_doprnt(fmt, &ap, loader_log_putc_held, 16);
++	if (locked) {
++		os_atomic_store(&loader_log_lock, 0, release);
++	}
++	__builtin_arm_wsr64("DAIF", daif);
+ 	va_end(ap);
+ }
+ 

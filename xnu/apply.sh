@@ -26,6 +26,10 @@ fork_checkout "$DIR"
 # fix88b: console_quiet=1 keeps /dev/console off the desktop; keep the dropped userland boot
 # outcome in the loader's memory log so pstore still records "38 checks" and "home screen".
 (cd "$DIR" && git apply --recount "$HERE/console-quiet-log.patch")
+# fix91: the kprintf path into the loader's memory log takes loader_log_lock for every character,
+# so a line written whole (console-quiet-log.patch's loader_log_line, another processor's kprintf)
+# could land in the middle of a kprintf line ("...decay band li=== 38 checks, 0 failed ===").
+(cd "$DIR" && git apply --recount "$HERE/loader-log-atomic.patch")
 # the drivers are kept by subsystem (drivers/<subsystem>/), not at their place in Apple's tree: drivers/map says where
 # each one goes, one line per file: "<subsystem> <path in the tree>"
 NDRIVERS=0
