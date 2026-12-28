@@ -675,13 +675,16 @@ step_clocks(void)
 #define MIC_BIAS_CTRL_5         0x021C  /* MICB1A_ENA 0, MICB1A_DISCH 1, MICB1B 4-5, MICB1C 8-9 */
 #define INPUT_ENABLES           0x0300  /* IN3L_ENA 5 */
 #define INPUT_ENABLES_STATUS    0x0301
-#define IN3L_CONTROL            0x0320  /* IN3L_HPF 15, IN3_DMIC_SUP [12:11] (no MODE bit: IN3 is digital only on cs47l92/93) */
-/* fix95: DMIC3 shares its pins with IN1's right channel (IN1ARN/DMICCLK3, IN1ARP/DMICDAT3). The CS42L92 datasheet
- * (4.2.11 DMIC Pin Configuration): "DMIC operation on input paths IN1-IN4 is selected using INn_MODE. If DMIC is
- * selected, the respective DMICCLKn and DMICDATn pins are configured as digital outputs and inputs." IN1_MODE 0
- * (reset, analogue) leaves those pins analogue: IN3 read a floating line (fix93: RMS ~10500, 99% samples differ). */
-#define IN1L_CONTROL            0x0310
-#define IN1_MODE_DIGITAL        (1u << 10)
+/* fix97: IN3 is digital only and has its own DMIC pins on the cs47l93 (Samsung's stock cs47l92.c has DAPM_INPUT
+ * "IN3L"/"IN3R" beside "IN1AL".."IN2BR"; the mainline cs47l92 route "IN3L" <- "IN1ARN"/"IN1ARP" is the smaller
+ * package). Samsung's madera_configure_input_mode() for dreamlte's cirrus,inmode = <0 2 2 0 (IN1) 2 2 0 0 (IN2)>
+ * sets the MODE bit only for IN1/IN2 and only from their first cell: IN1's is 0 (analogue), IN2's is 2 (DMIC), so
+ * IN1L_CONTROL stays 0x0080 (its reset) and IN2L_CONTROL gets MODE. fix95's IN1_MODE 1 was not Android's setting
+ * and changed nothing (fix95 and fix96 logs: same samples); fix97 writes IN1L_CONTROL back to its reset value.
+ * IN3 has no MODE bit (madera's IN3_MODE 10 read back 0 in fix94: cs47l92/93 Table 4-3 lists only HPF and
+ * IN3_DMIC_SUP), so only IN3_DMIC_SUP [12:11] = cirrus,dmic-ref's third cell, 1 (MICBIAS1), is written. */
+#define IN3L_CONTROL            0x0320  /* IN3L_HPF 15, IN3_DMIC_SUP [12:11] */
+#define IN3_DMIC_SUP_MICBIAS1   (1u << 11)
 #define ADC_DIGITAL_VOLUME_3L   0x0321  /* IN_VU 9, IN3L_MUTE 8, IN3L_DIG_VOL [7:0] */
 #define DMIC3L_CONTROL          0x0322  /* IN3_OSR [10:8]: 5 is 3.072 MHz */
 
@@ -693,23 +696,30 @@ step_mic(void)
 {
 	uint16_t status = 0;
 
-	/* fix96: LDO2_ENA (bit 0) was never set (fix95 log: 03e4 -> 0484, bit 0 still 0): MICVDD stayed off, so
-	 * MICBIAS1/1A and the DMIC had no supply; fix93/95's "noise" (RMS ~11000, first samples identical both runs,
-	 * 0x8000 at startup) was the unpowered DMIC's floating data line. The node's micvdd is 3.0 V (VSEL 0x24). */
+	/* MICVDD: the node's micvdd, 3.0 V (VSEL 0x24). madera's micsupp driver (arizona-micsupp.c / Samsung's
+	 * madera-micsupp.c) switches it on with MIC_CHARGE_PUMP_1.CPMIC_ENA in regulated mode (CPMIC_BYPASS 0), which
+	 * is what the next line does; fix96 also set LDO2_CONTROL_1.LDO2_ENA (bit 0) defensively, and the fix96 log
+	 * (03e4 -> 0485) shows the recording did not change, so the charge pump bit was already doing the work. */
 	if (!set("LDO2_CONTROL_1 (MICVDD 3.0 V, LDO2_ENA 1)", LDO2_CONTROL_1, 0x07E0 | LDO2_ENA, (0x24 << 5) | LDO2_ENA) ||
 	    !set("MIC_CHARGE_PUMP_1 (CPMIC_ENA, no bypass)", MIC_CHARGE_PUMP_1, 0x0003, 0x0001)) {
 		return false;
 	}
 	delay(3000);
-	if (!set("MIC_BIAS_CTRL_1 (MICBIAS1 1.8 V, external cap, on)", MIC_BIAS_CTRL_1, 0x8000 | 0x01E0 | 0x000B,
-	    0x8000 | 3u << 5 | 0x0001) ||
+	/* fix97: dreamlte's cirrus,micbias1 = <1800 0 1 1 1 1 1 0> read the way Samsung's madera-core.c does it:
+	 * mV 1800 -> LVL (1800 - 1500) / 100 = 3; ext_cap 0; discharge[0..3] 1 1 1 1; soft_start 1 -> RATE; bypass 0.
+	 * With MICBIAS1's child biases (MIC_BIAS_CTRL_5) the parent's own DISCH is not set. fix96 wrote EXT_CAP 1 and
+	 * BYPASS 1 by mistake (read back 8065: external-capacitor mode on a board laid out for the internal one, and
+	 * MICBIAS1 bypassed), and fix97 clears both and sets only LVL 3, RATE and ENA (madera's LVL [8:5] keeps 3;
+	 * the chip reads back only bits 6:5: levels 1.5 V + 0.1 V a step, 1.8 V is the top). */
+	if (!set("MIC_BIAS_CTRL_1 (MICBIAS1 1.8 V: LVL 3, soft start, internal cap, regulated, on)", MIC_BIAS_CTRL_1,
+	    0x8000 | 0x01E0 | 0x0008 | 0x0002 | 0x0001, 3u << 5 | 0x0008 | 0x0001) ||
 	    !set("MIC_BIAS_CTRL_5 (MICBIAS1A on, active discharge)", MIC_BIAS_CTRL_5, 0x0003, 0x0003)) {
 		return false;
 	}
 	delay(5000);
-	if (!set("IN1L_CONTROL (IN1_MODE 1: digital; IN1ARN/IN1ARP become DMICCLK3/DMICDAT3)", IN1L_CONTROL,
-	    IN1_MODE_DIGITAL, IN1_MODE_DIGITAL) ||
-	    !set("IN3L_CONTROL (HPF, DMIC supply MICBIAS1)", IN3L_CONTROL, 0x8000 | 0x1800, 0x8000 | 1u << 11) ||
+	if (!set("IN1L_CONTROL (back to reset 0x0080: IN1_MODE 0, Android's setting for this device tree)", 0x0310,
+	    0x0400, 0) ||
+	    !set("IN3L_CONTROL (HPF, DMIC supply MICBIAS1)", IN3L_CONTROL, 0x8000 | 0x1800, 0x8000 | IN3_DMIC_SUP_MICBIAS1) ||
 	    !set("DMIC3L_CONTROL (OSR 3.072 MHz)", DMIC3L_CONTROL, 0x0700, 5u << 8) ||
 	    update(ADC_DIGITAL_VOLUME_3L, 0x03FF, (uint16_t)(0x0200 | (mic_vol & 0xFF))) != 0 ||      /* IN_VU reads 0 */
 	    !set("ADC_DIGITAL_VOLUME_3L (unmuted; IN_VU taken)", ADC_DIGITAL_VOLUME_3L, 0x01FF, (uint16_t)(mic_vol & 0xFF)) ||
@@ -730,15 +740,17 @@ step_mic(void)
  * pulled down: 0x2001 read on the phone) until given their alternate function (FN 0; the device tree's cs47l93-gpio-
  * defaults: aif1, bias-bus-hold): without that ABOX records zeroes (phone 1, 3 November).
  * AIF1 is the codec's side of UAIF0: I2S, the codec a slave of both clocks (CBS_CFS), 48 kHz, 2 x 16 bits
- * (madera_set_fmt, madera_hw_params: FMT 2 is I2S, the rate from SAMPLE_RATE_1 (AIF1_RATE 0), RX_BCPF the BCLKs a frame,
- * 32; FRAME_CTRL_1/2 WL [13:8] and SLOT_LEN [7:0] 16). What it sends (mixer_paths.xml's route-main-mic): AIF1TX1 and
+ * (madera_set_fmt, madera_hw_params: FMT 2 is I2S, the rate from SAMPLE_RATE_1 (AIF1_RATE 0), BCLK_CTRL FREQ [4:0]
+ * 11 (the 48 kHz table's 1536 kHz at 32 BCLKs a frame; madera_hw_params writes it for slave and master alike, the
+ * reset 0x0C is 2048 kHz), RX_BCPF the BCLKs a frame, 32; FRAME_CTRL_1/2 WL [13:8] and SLOT_LEN [7:0] 16). What it
+ * sends (mixer_paths.xml's route-main-mic): AIF1TX1 and
  * AIF1TX2 from IN3L (source 0x14, madera_mixer_values), each at 0 dB (Input 1 Volume [7:1] 0x40). What it takes goes to
  * the headphones' mixers (route-headphone: HPOUT2L from AIF1RX1, HPOUT2R from AIF1RX2, source 0x20 and 0x21, 0 dB); the
  * headphone output itself (OUT2) is NOT switched on here.
  */
 #define GPIO1_CTRL_1            0x1700  /* GPIOn at + 2 (n - 1): FN [9:0] (0 the pin's alternate function, 1 a GPIO), PD 13,
 					 * PU 14, DIR 15 */
-#define AIF1_BCLK_CTRL          0x0500  /* AIF1_BCLK_MSTR 5 */
+#define AIF1_BCLK_CTRL          0x0500  /* AIF1_BCLK_FREQ [4:0], AIF1_BCLK_MSTR 5, INV 7 */
 #define AIF1_RATE_CTRL          0x0503  /* AIF1_RATE [15:11] */
 #define AIF1_FORMAT             0x0504  /* AIF1_FMT [2:0] */
 #define AIF1_RX_BCLK_RATE       0x0506  /* AIF1_RX_BCPF [12:0] */
@@ -767,7 +779,7 @@ step_aif(void)
 			return false;
 		}
 	}
-	if (!set("AIF1_BCLK_CTRL (a slave)", AIF1_BCLK_CTRL, 0x0020, 0) ||
+	if (!set("AIF1_BCLK_CTRL (a slave, BCLK 1.536 MHz = 32 x 48 kHz, index 11)", AIF1_BCLK_CTRL, 0x00BF, 0x000B) ||
 	    !set("AIF1_RATE_CTRL (SAMPLE_RATE_1)", AIF1_RATE_CTRL, 0xF800, 0) ||
 	    !set("AIF1_FORMAT (I2S)", AIF1_FORMAT, 0x0007, 2) ||
 	    !set("AIF1_RX_BCLK_RATE (32 BCLKs a frame)", AIF1_RX_BCLK_RATE, 0x1FFF, 32) ||

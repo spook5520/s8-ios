@@ -1646,17 +1646,26 @@ rec_levels(uint32_t frames)
 	 * from the one before it in the same channel (noise changes nearly always; a stuck pattern rarely or never) */
 	{
 		char row[220];
-		uint32_t changes = 0, k;
+		uint32_t changes = 0, k, near = 0;
 
 		for (uint32_t i = 1; i < frames; i++) {
-			changes += s[2 * i] != s[2 * i - 2];
+			int32_t d = (int32_t)s[2 * i] - (int32_t)s[2 * i - 2];
+
+			changes += d != 0;
+			near += d > -512 && d < 512;
 		}
 		row[0] = 0;
 		for (k = 0; k < 8 && k < frames; k++) {
 			snprintf(row + strlen(row), sizeof(row) - strlen(row), " %u", (unsigned)(uint16_t)s[2 * k]);
 		}
-		say("abox: rec: left's first samples:%s; %u of %u differ from the one before\n", row, changes,
-		    frames > 0 ? frames - 1 : 0);
+		say("abox: rec: left's first samples:%s; %u of %u differ from the one before, %u of them by under 512\n",
+		    row, changes, frames > 0 ? frames - 1 : 0, near);
+		/* fix97: a real microphone in a quiet room steps smoothly; these at 1.0 s say whether the stream is noise */
+		row[0] = 0;
+		for (k = 0; k < 8 && 48000 + k < frames; k++) {
+			snprintf(row + strlen(row), sizeof(row) - strlen(row), " %u", (unsigned)(uint16_t)s[2 * (48000 + k)]);
+		}
+		say("abox: rec: left's samples from 1.0 s:%s\n", row);
 	}
 	/* the level every 100 ms (the left channel), to see a sound come and go */
 	for (uint32_t at = 0; at + 4800 <= frames; at += 4800 * 5) {
