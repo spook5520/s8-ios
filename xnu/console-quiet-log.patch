@@ -4,23 +4,40 @@
  
  extern void     console_write_char(char);
  extern void     console_write(char *, int);
-+extern void     loader_log_putc(char c);
++extern void     loader_log_line(const char *line);
  
  
  void    kminit(void);
-@@ -198,6 +199,17 @@
+@@ -198,6 +199,34 @@
  		    (strncmp(head, "gfx: ", 5) == 0 || strncmp(head, "tl: ", 4) == 0 ||
  		    (len >= 17 && strncmp(head, "hakios-gl: after ", 17) == 0));
  		if (!kept) {
-+			/* fix88b: console_quiet=1 keeps userland's console text off SpringBoard's framebuffer, but
++			/* fix88b/90: console_quiet=1 keeps userland's console text off SpringBoard's framebuffer, but
 +			 * the boot's outcome ("38 checks", "initproc", "SpringBoard: home screen") is written the
-+			 * same way. Copy what is dropped into the loader's memory log so pstore still has it. */
-+			char buf[256];
-+			user_size_t chunk = len < sizeof(buf) ? len : sizeof(buf);
++			 * same way. Forward complete lines to the loader's memory log with loader_log_line(), so
++			 * concurrent kprintf output cannot split a line in the middle (as fix89's
++			 * "Setting scheduler priority decay band li=== 38 checks, 0 failed ===" showed). */
++			char raw[256], line[258];
++			uint32_t at = 0;
++			user_size_t chunk = len < sizeof(raw) ? len : sizeof(raw);
 +
-+			if (copyin(uio_curriovbase(uio), buf, chunk) == 0) {
++			if (copyin(uio_curriovbase(uio), raw, chunk) == 0) {
 +				for (user_size_t i = 0; i < chunk; i++) {
-+					loader_log_putc(buf[i]);
++					char c = raw[i];
++
++					if (c == '\r') {
++						continue;
++					}
++					line[at++] = c;
++					if (c == '\n' || at == sizeof(line) - 1) {
++						line[at] = 0;
++						loader_log_line(line);
++						at = 0;
++					}
++				}
++				if (at > 0) {
++					line[at] = 0;
++					loader_log_line(line);
 +				}
 +			}
  			uio_update(uio, uio_resid(uio));
