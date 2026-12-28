@@ -324,6 +324,8 @@ diag_line_wanted(const char *s, uint64_t n)
 		"psci: cpu", "stage 3", "CPU_ON uses", "ufs: own:", "ufs: nufs:",
 		"private/var", "HFS Plus", "data volume", "kept between boots",
 		"abox: step", "stream_start", "cs47l93: ID", "cs47l93: booted", "cs47l93: 3: the jack",
+		/* fix93: the codec's steps 4 and 5 (its clocks, the DMIC supply/IN3L registers) and the step count */
+		"cs47l93: 4:", "cs47l93: 5:", "cs47l93: the audio codec", "INPUT_ENABLES_STATUS",
 		/* fix92: the UAIF0/WDMA1 register writes, and the line whose tail a mid-line head used to cut */
 		"band limit", "UAIF0", "WDMA1"
 	};
