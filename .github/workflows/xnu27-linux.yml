@@ -115,6 +115,24 @@ jobs:
           sha256sum hakios-kernel 2>/dev/null | tee hakios-kernel.sha256 || true
           tail -5 xnu-build.log || true
 
+      - name: SWEETXNU payload (dreamlte, ios-27)
+        if: inputs.profile == 'ios-27' && success()
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 tools/ios27/herolte/mkpayload.py hakios-kernel tools/ios27/dreamlte.adt \
+            out/xnu-ios27-dreamlte.xnu --cmdline "$(cat tools/ios27/cmdline/dreamlte-ios27.txt)"
+          sha256sum out/xnu-ios27-dreamlte.xnu | tee out/xnu-ios27-dreamlte.xnu.sha256
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.profile == 'ios-27' && success()
+        with:
+          name: xnu-ios27-dreamlte
+          path: |
+            out/xnu-ios27-dreamlte.xnu
+            out/xnu-ios27-dreamlte.xnu.sha256
+          compression-level: 1
+
       - name: Debug logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
