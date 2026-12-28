@@ -689,7 +689,7 @@ step_clocks(void)
 #define LDO2_CONTROL_1          0x0213  /* LDO2_VSEL [10:5], LDO2_DISCH 2 (Table 4-124: no bit 0 on this part) */
 #define MIC_BIAS_CTRL_1         0x0218  /* MICB1_ENA 0, BYPASS 1, DISCH 2, RATE 3, LVL [8:5], EXT_CAP 15 */
 #define MIC_BIAS_CTRL_5         0x021C  /* MICB1A_ENA 0, MICB1A_DISCH 1, MICB1B 4-5, MICB1C 8-9 */
-#define INPUT_ENABLES           0x0300  /* IN3L_ENA 5 */
+#define INPUT_ENABLES           0x0300  /* IN3L_ENA 5, IN2L_ENA 3 */
 #define INPUT_ENABLES_STATUS    0x0301
 /* fix97: IN3 is digital only and has its own DMIC pins on the cs47l93 (Samsung's stock cs47l92.c has DAPM_INPUT
  * "IN3L"/"IN3R" beside "IN1AL".."IN2BR"; the mainline cs47l92 route "IN3L" <- "IN1ARN"/"IN1ARP" is the smaller
@@ -703,9 +703,17 @@ step_clocks(void)
 #define IN3_DMIC_SUP_MICBIAS1   (1u << 11)
 #define ADC_DIGITAL_VOLUME_3L   0x0321  /* IN_VU 9, IN3L_MUTE 8, IN3L_DIG_VOL [7:0] */
 #define DMIC3L_CONTROL          0x0322  /* IN3_OSR [10:8]: 5 is 3.072 MHz */
+/* fix101: Android's 2nd-mic path (mixer_paths.xml dev-2nd-mic: IN2L, "DMIC2 Switch"), on DMICCLK2/DMICDAT2
+ * (IN2ALN/IN2ALP) and MICBIAS1B. Table 4-3: IN2L_CONTROL (0x0318) has IN2L_HPF 15, IN2_DMIC_SUP [12:11],
+ * IN2_MODE 10 (1 = DMIC); DMIC2L_CONTROL (0x031A) IN2_OSR [10:8] 5 = 3.072 MHz; ADC_DIGITAL_VOLUME_2L (0x0319). */
+#define IN2L_CONTROL            0x0318  /* IN2L_HPF 15, IN2_DMIC_SUP [12:11], IN2_MODE 10 */
+#define IN2_MODE_DMIC           (1u << 10)
+#define ADC_DIGITAL_VOLUME_2L   0x0319  /* IN_VU 9, IN2L_MUTE 8, IN2L_DIG_VOL [7:0] */
+#define DMIC2L_CONTROL          0x031A  /* IN2_OSR [10:8]: 5 is 3.072 MHz */
 
 static uint32_t mic_vol = 0x90;
 static bool mic_on;
+static uint32_t tone_test;              /* abox_mictest: fix100/101's split-channel diagnostic */
 
 static bool
 step_mic(void)
@@ -731,22 +739,47 @@ step_mic(void)
 	 * the chip reads back only bits 6:5: levels 1.5 V + 0.1 V a step, 1.8 V is the top). */
 	if (!set("MIC_BIAS_CTRL_1 (MICBIAS1 1.8 V: LVL 3, soft start, internal cap, regulated, on)", MIC_BIAS_CTRL_1,
 	    0x8000 | 0x01E0 | 0x0008 | 0x0002 | 0x0001, 3u << 5 | 0x0008 | 0x0001) ||
-	    !set("MIC_BIAS_CTRL_5 (MICBIAS1A on, active discharge)", MIC_BIAS_CTRL_5, 0x0003, 0x0003)) {
+	    !set(tone_test ? "MIC_BIAS_CTRL_5 (MICBIAS1A + MICBIAS1B on, fix101 diagnostic)" :
+		"MIC_BIAS_CTRL_5 (MICBIAS1A on, active discharge)", MIC_BIAS_CTRL_5,
+		tone_test ? 0x0033 : 0x0003, 0x0033)) {
 		return false;
 	}
 	delay(5000);
+	/* fix101: with abox_mictest=1, run Android's 2nd-mic path (IN2L/DMIC2 on DMICCLK2/DMICDAT2, MICBIAS1B)
+	 * instead of IN3L/DMIC1, keeping the left slot's TONE1 as a clean digital reference. fix100 proved the
+	 * digital chain is sound (left RMS 23170 sine, right IN3L RMS 11070 noise). If IN2L is quiet/clean while
+	 * IN3L is noisy, the shared MICVDD/MICBIAS1/SYSCLK/32K supplies are fine and the fault is specific to
+	 * IN3L/DMIC3 (its shared IN1ARN/IN1ARP pins, or that mic's wiring); if IN2L is noisy too, the fault is
+	 * common to the DMIC front-end (bias/clock/power). Normal (non-diagnostic) boots still use IN3L only. */
 	if (!set("IN1L_CONTROL (back to reset 0x0080: IN1_MODE 0, Android's setting for this device tree)", 0x0310,
-	    0x0400, 0) ||
-	    !set("IN3L_CONTROL (HPF, DMIC supply MICBIAS1)", IN3L_CONTROL, 0x8000 | 0x1800, 0x8000 | IN3_DMIC_SUP_MICBIAS1) ||
-	    !set("DMIC3L_CONTROL (OSR 3.072 MHz)", DMIC3L_CONTROL, 0x0700, 5u << 8) ||
-	    update(ADC_DIGITAL_VOLUME_3L, 0x03FF, (uint16_t)(0x0200 | (mic_vol & 0xFF))) != 0 ||      /* IN_VU reads 0 */
-	    !set("ADC_DIGITAL_VOLUME_3L (unmuted; IN_VU taken)", ADC_DIGITAL_VOLUME_3L, 0x01FF, (uint16_t)(mic_vol & 0xFF)) ||
-	    !set("INPUT_ENABLES (IN3L)", INPUT_ENABLES, 0x0020, 0x0020)) {
+	    0x0400, 0)) {
 		return false;
+	}
+	if (tone_test) {
+		if (!set("IN2L_CONTROL (HPF, DMIC mode, DMIC supply MICBIAS1; fix101)", IN2L_CONTROL,
+		    0x9C00, 0x8000 | IN3_DMIC_SUP_MICBIAS1 | IN2_MODE_DMIC) ||
+		    !set("DMIC2L_CONTROL (OSR 3.072 MHz; fix101)", DMIC2L_CONTROL, 0x0700, 5u << 8) ||
+		    update(ADC_DIGITAL_VOLUME_2L, 0x03FF, (uint16_t)(0x0200 | (mic_vol & 0xFF))) != 0 || /* IN_VU */
+		    !set("ADC_DIGITAL_VOLUME_2L (unmuted; IN_VU taken; fix101)", ADC_DIGITAL_VOLUME_2L, 0x01FF,
+			(uint16_t)(mic_vol & 0xFF)) ||
+		    !set("INPUT_ENABLES (IN2L only; fix101)", INPUT_ENABLES, 0x0028, 0x0008)) {
+			return false;
+		}
+	} else {
+		if (!set("IN3L_CONTROL (HPF, DMIC supply MICBIAS1)", IN3L_CONTROL, 0x8000 | 0x1800,
+		    0x8000 | IN3_DMIC_SUP_MICBIAS1) ||
+		    !set("DMIC3L_CONTROL (OSR 3.072 MHz)", DMIC3L_CONTROL, 0x0700, 5u << 8) ||
+		    update(ADC_DIGITAL_VOLUME_3L, 0x03FF, (uint16_t)(0x0200 | (mic_vol & 0xFF))) != 0 || /* IN_VU */
+		    !set("ADC_DIGITAL_VOLUME_3L (unmuted; IN_VU taken)", ADC_DIGITAL_VOLUME_3L, 0x01FF,
+			(uint16_t)(mic_vol & 0xFF)) ||
+		    !set("INPUT_ENABLES (IN3L)", INPUT_ENABLES, 0x0020, 0x0020)) {
+			return false;
+		}
 	}
 	delay(20000);
 	(void)reg_read(INPUT_ENABLES_STATUS, &status);
-	say("cs47l93: 5: INPUT_ENABLES_STATUS %04x (IN3L's bit 5 %s)\n", status, (status & 0x20) ? "on" : "NOT on");
+	say("cs47l93: 5: INPUT_ENABLES_STATUS %04x (IN3L bit 5 %s, IN2L bit 3 %s)\n", status,
+	    (status & 0x20) ? "on" : "off", (status & 0x08) ? "on" : "off");
 	mic_on = true;
 	return true;
 }
@@ -781,13 +814,13 @@ step_mic(void)
 #define AIF1TX1MIX_INPUT_1_SOURCE 0x0700
 #define AIF1TX2MIX_INPUT_1_SOURCE 0x0708
 #define SRC_IN3L                0x14
+#define SRC_IN2L                0x12    /* Table 4-11: IN2L signal path */
 #define SRC_TONE1               0x04    /* CS42L92 4.3.9: 0x04 = Tone generator 1 */
 #define SRC_AIF1RX1             0x20
 #define SRC_AIF1RX2             0x21
 #define MIX_0DB                 0x80    /* 0x40 << 1 */
 #define TONE_GENERATOR_1        0x0020  /* R32: TONE_RATE [15:11] 0 = SAMPLE_RATE_1 (48 kHz), TONE1_ENA 0 */
 
-static uint32_t tone_test;              /* abox_mictest: fix100's split-channel diagnostic */
 static bool aif_on;
 static volatile bool aif_pending;       /* a run is making its way to step 6 (fix92: "abox rec" waits for it) */
 
@@ -818,7 +851,8 @@ step_aif(void)
 	    !set(tone_test ? "AIF1TX1MIX source 1 (TONE1, fix100 diagnostic)" : "AIF1TX1MIX source 1 (IN3L)",
 		AIF1TX1MIX_INPUT_1_SOURCE, 0x00FF, tone_test ? SRC_TONE1 : SRC_IN3L) ||
 	    !set("AIF1TX1MIX volume 1 (0 dB)", AIF1TX1MIX_INPUT_1_SOURCE + 1, 0x00FE, MIX_0DB) ||
-	    !set("AIF1TX2MIX source 1 (IN3L)", AIF1TX2MIX_INPUT_1_SOURCE, 0x00FF, SRC_IN3L) ||
+	    !set(tone_test ? "AIF1TX2MIX source 1 (IN2L, fix101 diagnostic)" : "AIF1TX2MIX source 1 (IN3L)",
+		AIF1TX2MIX_INPUT_1_SOURCE, 0x00FF, tone_test ? SRC_IN2L : SRC_IN3L) ||
 	    !set("AIF1TX2MIX volume 1 (0 dB)", AIF1TX2MIX_INPUT_1_SOURCE + 1, 0x00FE, MIX_0DB) ||
 	    !set("OUT2LMIX source 1 (AIF1RX1)", OUT2LMIX_INPUT_1_SOURCE, 0x00FF, SRC_AIF1RX1) ||
 	    !set("OUT2LMIX volume 1 (0 dB)", OUT2LMIX_INPUT_1_SOURCE + 1, 0x00FE, MIX_0DB) ||
@@ -831,7 +865,7 @@ step_aif(void)
 	aif_on = true;
 	aif_pending = false;
 	say("cs47l93: 6: AIF1 sends %s once UAIF0 clocks it: \"abox rec S\" records it\n",
-	    tone_test ? "TONE1 on slot 0 (left) and IN3L on slot 1 (right), fix100 diagnostic" :
+	    tone_test ? "TONE1 on slot 0 (left) and IN2L (DMIC2) on slot 1 (right), fix101 diagnostic" :
 	    "IN3L (the main microphone) on both slots");
 	return true;
 }
@@ -1188,7 +1222,7 @@ cs47l93_init(void)
 	}
 	PE_parse_boot_argn("cs47l93_hp", &hp_enabled, sizeof(hp_enabled));
 	if (PE_parse_boot_argn("abox_mictest", &tone_test, sizeof(tone_test)) && tone_test) {
-		say("cs47l93: fix100: abox_mictest=%u: AIF1TX1 takes Tone Generator 1 (1 kHz), AIF1TX2 takes IN3L\n", tone_test);
+		say("cs47l93: fix101: abox_mictest=%u: AIF1TX1 takes Tone Generator 1 (1 kHz), AIF1TX2 takes IN2L (DMIC2)\n", tone_test);
 	}
 	if (PE_parse_boot_argn("cs47l93_hp_vol", &div, sizeof(div)) && div <= 0x80) {
 		hp_vol = div;           /* OUT2's digital volume: 0x80 is 0 dB, 0.5 dB a step; never above 0 dB here */
