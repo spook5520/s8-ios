@@ -166,3 +166,28 @@ diff --git a/iokit/Tests/TestServices/Makefile b/iokit/Tests/TestServices/Makefi
 +ALL_DEFS = $(filter-out TestDextRematch.iig,$(notdir $(wildcard $(SOURCE)*.iig)))
  
  GENERATED_HEADERS = $(patsubst %.iig,%.h,$(ALL_DEFS))
+diff --git a/iokit/Kernel/IOUserServer.cpp b/iokit/Kernel/IOUserServer.cpp
+--- a/iokit/Kernel/IOUserServer.cpp
++++ b/iokit/Kernel/IOUserServer.cpp
+@@ -2312,19 +2312,21 @@
+ }
+ 
++#if 0 /* the MacOSX26.1.sdk iig header has no Panic_Impl or kIOUserServrMaxPanicReasonLength */
+ kern_return_t
+ IOUserServer::Panic_Impl(const char * reason)
+ {
+ 	if (isPlatformDriver()) {
+ 		if (strnlen(reason, kIOUserServrMaxPanicReasonLength) == kIOUserServrMaxPanicReasonLength) {
+ 			// Invalid panic message, panic anyways
+ 			panic("%s: dext requested panic", getName());
+ 		} else {
+ 			panic("%s: dext requested panic: \"%s\"", getName(), reason);
+ 		}
+ 		return kIOReturnSuccess;
+ 	}
+ 	return kIOReturnNotPermitted;
+ }
++#endif
+ 
+ kern_return_t
+ IOUserServer::RegisterService_Impl()
