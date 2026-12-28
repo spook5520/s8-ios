@@ -12,6 +12,7 @@
  * hakios.exynos_pcie.c, hakios.brcmfmac.c) still reference the old entry points.
  */
 #include <libkern/libkern.h>
+#include <mach/kern_return.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <sys/systm.h>
