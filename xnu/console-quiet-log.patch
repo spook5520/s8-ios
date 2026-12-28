@@ -1,6 +1,14 @@
 --- a/bsd/dev/arm/km.c
 +++ b/bsd/dev/arm/km.c
-@@ -198,6 +198,17 @@
+@@ -28,6 +28,7 @@
+ 
+ extern void     console_write_char(char);
+ extern void     console_write(char *, int);
++extern void     loader_log_putc(char c);
+ 
+ 
+ void    kminit(void);
+@@ -198,6 +199,17 @@
  		    (strncmp(head, "gfx: ", 5) == 0 || strncmp(head, "tl: ", 4) == 0 ||
  		    (len >= 17 && strncmp(head, "hakios-gl: after ", 17) == 0));
  		if (!kept) {
