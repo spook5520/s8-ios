@@ -45,6 +45,9 @@ done
 # fork_copy took, laid over them; the S8+ port's (Cypsix/s8plus-ios, ios27/kernel/drivers)
 if [ "$MACHINE_CONFIG" = STARLTE ]; then
 	(cd "$DIR" && fork_copy_files keep) || false
+	# The S8+ port left an older bsd/dev/hakios.bcm_hci.h that repeats the UART/PCAL helpers
+	# scion-kernel now keeps in hakios.bcm4361_uart.h: take scion-kernel's HCI-only header.
+	cp -p "$HERE/../scion-kernel/drivers/bluetooth/bcm/hakios.bcm_hci.h" "$DIR/bsd/dev/hakios.bcm_hci.h"
 	if [ -d "$HERE/../ios27/kernel/drivers" ]; then
 		(cd "$HERE/../ios27/kernel/drivers" && find . -type f) | while read -r _f; do
 			_f=${_f#./}
