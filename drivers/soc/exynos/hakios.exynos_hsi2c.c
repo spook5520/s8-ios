@@ -22,7 +22,10 @@
 #include <mach/mach_time.h>
 #include <mach/mach_types.h>
 #include <sys/hakios.exynos_hsi2c.h>
-#include <sys/kauth.h>          /* kprintf(): reaches the loader's memory log when early_log=1 */
+
+/* pexpert/arm/pe_kprintf.c: kprintf() reaches the loader's memory log when early_log=1. Declared
+ * here rather than relying on a header that differs between Scion's xnu-8796 tree and later forks. */
+extern void kprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 /* A controller can be described by two drivers (the Note8's S2MPB02 is both the camera's PMIC and the
  * flashlight). They use separate bus structs and virtual mappings of the same registers, so the transfers
