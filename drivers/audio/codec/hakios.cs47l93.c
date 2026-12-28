@@ -781,10 +781,13 @@ step_mic(void)
 #define AIF1TX1MIX_INPUT_1_SOURCE 0x0700
 #define AIF1TX2MIX_INPUT_1_SOURCE 0x0708
 #define SRC_IN3L                0x14
+#define SRC_TONE1               0x04    /* CS42L92 4.3.9: 0x04 = Tone generator 1 */
 #define SRC_AIF1RX1             0x20
 #define SRC_AIF1RX2             0x21
 #define MIX_0DB                 0x80    /* 0x40 << 1 */
+#define TONE_GENERATOR_1        0x0020  /* R32: TONE_RATE [15:11] 0 = SAMPLE_RATE_1 (48 kHz), TONE1_ENA 0 */
 
+static uint32_t tone_test;              /* abox_mictest: fix100's split-channel diagnostic */
 static bool aif_on;
 static volatile bool aif_pending;       /* a run is making its way to step 6 (fix92: "abox rec" waits for it) */
 
@@ -797,13 +800,23 @@ step_aif(void)
 			return false;
 		}
 	}
+	/* fix100: with abox_mictest, split the two AIF1 TX slots: left gets the codec's own 1 kHz Tone Generator 1
+	 * (a known-clean digital signal that bypasses the MICVDD/MICBIAS1/DMIC/IN3L path), right stays IN3L. If the
+	 * left channel records a clean sine while the right is still noise, the digital path (AIF1 -> UAIF0 -> NSRC0
+	 * -> SIFM0 -> WDMA1) is sound and the fault is in the DMIC input or its supply; if both are noise, the fault
+	 * is in the digital path. Table 4-21/4-26: TONE_RATE 0 = SAMPLE_RATE_1 (48 kHz), TONE1_OVD 0 = 1 kHz tone. */
+	if (tone_test &&
+	    !set("Tone_Generator_1 (TONE1_ENA: 1 kHz at SAMPLE_RATE_1 48 kHz)", TONE_GENERATOR_1, 0x0001, 0x0001)) {
+		return false;
+	}
 	if (!set("AIF1_BCLK_CTRL (a slave, BCLK 1.536 MHz = 32 x 48 kHz, index 11)", AIF1_BCLK_CTRL, 0x00BF, 0x000B) ||
 	    !set("AIF1_RATE_CTRL (SAMPLE_RATE_1)", AIF1_RATE_CTRL, 0xF800, 0) ||
 	    !set("AIF1_FORMAT (I2S)", AIF1_FORMAT, 0x0007, 2) ||
 	    !set("AIF1_RX_BCLK_RATE (32 BCLKs a frame)", AIF1_RX_BCLK_RATE, 0x1FFF, 32) ||
 	    !set("AIF1_FRAME_CTRL_1 (TX 16 bits in 16)", AIF1_FRAME_CTRL_1, 0x3FFF, 16u << 8 | 16) ||
 	    !set("AIF1_FRAME_CTRL_2 (RX 16 bits in 16)", AIF1_FRAME_CTRL_2, 0x3FFF, 16u << 8 | 16) ||
-	    !set("AIF1TX1MIX source 1 (IN3L)", AIF1TX1MIX_INPUT_1_SOURCE, 0x00FF, SRC_IN3L) ||
+	    !set(tone_test ? "AIF1TX1MIX source 1 (TONE1, fix100 diagnostic)" : "AIF1TX1MIX source 1 (IN3L)",
+		AIF1TX1MIX_INPUT_1_SOURCE, 0x00FF, tone_test ? SRC_TONE1 : SRC_IN3L) ||
 	    !set("AIF1TX1MIX volume 1 (0 dB)", AIF1TX1MIX_INPUT_1_SOURCE + 1, 0x00FE, MIX_0DB) ||
 	    !set("AIF1TX2MIX source 1 (IN3L)", AIF1TX2MIX_INPUT_1_SOURCE, 0x00FF, SRC_IN3L) ||
 	    !set("AIF1TX2MIX volume 1 (0 dB)", AIF1TX2MIX_INPUT_1_SOURCE + 1, 0x00FE, MIX_0DB) ||
@@ -817,7 +830,9 @@ step_aif(void)
 	}
 	aif_on = true;
 	aif_pending = false;
-	say("cs47l93: 6: AIF1 sends IN3L (the main microphone) on both slots once UAIF0 clocks it: \"abox rec S\" records it\n");
+	say("cs47l93: 6: AIF1 sends %s once UAIF0 clocks it: \"abox rec S\" records it\n",
+	    tone_test ? "TONE1 on slot 0 (left) and IN3L on slot 1 (right), fix100 diagnostic" :
+	    "IN3L (the main microphone) on both slots");
 	return true;
 }
 
@@ -1172,6 +1187,9 @@ cs47l93_init(void)
 		mic_vol = div;          /* IN3L's digital volume: 0x80 is 0 dB, 0.5 dB a step; at most +31.5 dB */
 	}
 	PE_parse_boot_argn("cs47l93_hp", &hp_enabled, sizeof(hp_enabled));
+	if (PE_parse_boot_argn("abox_mictest", &tone_test, sizeof(tone_test)) && tone_test) {
+		say("cs47l93: fix100: abox_mictest=%u: AIF1TX1 takes Tone Generator 1 (1 kHz), AIF1TX2 takes IN3L\n", tone_test);
+	}
 	if (PE_parse_boot_argn("cs47l93_hp_vol", &div, sizeof(div)) && div <= 0x80) {
 		hp_vol = div;           /* OUT2's digital volume: 0x80 is 0 dB, 0.5 dB a step; never above 0 dB here */
 	}

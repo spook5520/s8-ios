@@ -1642,30 +1642,31 @@ rec_levels(uint32_t frames)
 		    ch == 0 ? "left (AIF1TX1)" : "right (AIF1TX2)", frames, mean, frames ? isqrt64(squares / frames) : 0, peak,
 		    zeroes);
 	}
-	/* fix92: is it a signal or one pattern held? the left channel's first samples, and how often a sample differs
-	 * from the one before it in the same channel (noise changes nearly always; a stuck pattern rarely or never) */
-	{
+	/* fix92: is it a signal or one pattern held? each channel's first samples, and how often a sample differs
+	 * from the one before it in the same channel (noise changes nearly always; a stuck pattern rarely or never).
+	 * fix100: do both channels, so TONE1 on the left and IN3L on the right can be compared in one recording. */
+	for (int ch = 0; ch < 2; ch++) {
 		char row[220];
 		uint32_t changes = 0, k, near = 0;
 
 		for (uint32_t i = 1; i < frames; i++) {
-			int32_t d = (int32_t)s[2 * i] - (int32_t)s[2 * i - 2];
+			int32_t d = (int32_t)s[2 * i + ch] - (int32_t)s[2 * i - 2 + ch];
 
 			changes += d != 0;
 			near += d > -512 && d < 512;
 		}
 		row[0] = 0;
 		for (k = 0; k < 8 && k < frames; k++) {
-			snprintf(row + strlen(row), sizeof(row) - strlen(row), " %u", (unsigned)(uint16_t)s[2 * k]);
+			snprintf(row + strlen(row), sizeof(row) - strlen(row), " %u", (unsigned)(uint16_t)s[2 * k + ch]);
 		}
-		say("abox: rec: left's first samples:%s; %u of %u differ from the one before, %u of them by under 512\n",
-		    row, changes, frames > 0 ? frames - 1 : 0, near);
+		say("abox: rec: %s's first samples:%s; %u of %u differ from the one before, %u of them by under 512\n",
+		    ch == 0 ? "left" : "right", row, changes, frames > 0 ? frames - 1 : 0, near);
 		/* fix97: a real microphone in a quiet room steps smoothly; these at 1.0 s say whether the stream is noise */
 		row[0] = 0;
 		for (k = 0; k < 8 && 48000 + k < frames; k++) {
-			snprintf(row + strlen(row), sizeof(row) - strlen(row), " %u", (unsigned)(uint16_t)s[2 * (48000 + k)]);
+			snprintf(row + strlen(row), sizeof(row) - strlen(row), " %u", (unsigned)(uint16_t)s[2 * (48000 + k) + ch]);
 		}
-		say("abox: rec: left's samples from 1.0 s:%s\n", row);
+		say("abox: rec: %s's samples from 1.0 s:%s\n", ch == 0 ? "left" : "right", row);
 	}
 	/* the level every 100 ms (the left channel), to see a sound come and go */
 	for (uint32_t at = 0; at + 4800 <= frames; at += 4800 * 5) {
