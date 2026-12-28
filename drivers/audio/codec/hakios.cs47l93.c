@@ -1137,10 +1137,13 @@ cs47l93_init(void)
 		hakios_audio_set_route(false, false);   /* a jack is known here: the plug-in's speaker gets one (its state follows) */
 	}
 	busy = 1;
+	/* fix93: the thread sleeps 2 s before run(); "abox rec" may ask before that, so say now that AIF1 is on its way */
+	aif_pending = steps >= STEPS;
 	if (kernel_thread_start(codec_thread, (void *)1, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	} else {
 		busy = 0;
+		aif_pending = false;
 	}
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, cs47l93_init);
