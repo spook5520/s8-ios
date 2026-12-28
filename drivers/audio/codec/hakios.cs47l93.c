@@ -669,7 +669,8 @@ step_clocks(void)
  * 129 to 154, 0.5 to 13 dB up); here cs47l93_mic_vol, 0x90 (+8 dB) by default.
  */
 #define MIC_CHARGE_PUMP_1       0x0200  /* CPMIC_ENA 0, CPMIC_BYPASS 1, CPMIC_DISCH 2 */
-#define LDO2_CONTROL_1          0x0213  /* LDO2_VSEL [10:5] */
+#define LDO2_CONTROL_1          0x0213  /* LDO2_VSEL [10:5], LDO2_DISCH 2, LDO2_ENA 0 */
+#define LDO2_ENA                (1u << 0)
 #define MIC_BIAS_CTRL_1         0x0218  /* MICB1_ENA 0, BYPASS 1, DISCH 2, RATE 3, LVL [8:5], EXT_CAP 15 */
 #define MIC_BIAS_CTRL_5         0x021C  /* MICB1A_ENA 0, MICB1A_DISCH 1, MICB1B 4-5, MICB1C 8-9 */
 #define INPUT_ENABLES           0x0300  /* IN3L_ENA 5 */
@@ -692,7 +693,10 @@ step_mic(void)
 {
 	uint16_t status = 0;
 
-	if (!set("LDO2_CONTROL_1 (MICVDD 3.0 V)", LDO2_CONTROL_1, 0x07E0, 0x24 << 5) ||
+	/* fix96: LDO2_ENA (bit 0) was never set (fix95 log: 03e4 -> 0484, bit 0 still 0): MICVDD stayed off, so
+	 * MICBIAS1/1A and the DMIC had no supply; fix93/95's "noise" (RMS ~11000, first samples identical both runs,
+	 * 0x8000 at startup) was the unpowered DMIC's floating data line. The node's micvdd is 3.0 V (VSEL 0x24). */
+	if (!set("LDO2_CONTROL_1 (MICVDD 3.0 V, LDO2_ENA 1)", LDO2_CONTROL_1, 0x07E0 | LDO2_ENA, (0x24 << 5) | LDO2_ENA) ||
 	    !set("MIC_CHARGE_PUMP_1 (CPMIC_ENA, no bypass)", MIC_CHARGE_PUMP_1, 0x0003, 0x0001)) {
 		return false;
 	}
