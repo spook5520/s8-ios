@@ -1716,7 +1716,14 @@ uaif0_prepare(void)
 		(void)poke_bits(&pmu, "PAD_RETENTION_ABOX_OPTION", PMU_PAD_RETENTION_ABOX, PMU_PAD_RELEASE, PMU_PAD_RELEASE);
 		(void)poke_bits(&pmu, "GPIO_MODE_ABOX_SYS_PWR_REG", PMU_GPIO_MODE_ABOX, 1, 1);
 	}
-	(void)poke(&abox, "UAIF0_CTRL1", ABOX_UAIF_CTRL1(0), uaif1_ctrl1() & ~UAIF_BCLK_POLARITY);
+	/* fix99: NB_NF needs BCLK_POLARITY 1 on UAIF0 as well as UAIF1. Samsung's abox_uaif_set_fmt() clears
+	 * BCLK_POLARITY at the end "for idle power consumption", then abox_uaif_startup() calls
+	 * abox_uaif_control_bclk_polarity(dai, true) to set it back to 1 for NB_NF before clocks run (and
+	 * abox_uaif_shutdown() clears it again). This driver had only the set_fmt half (clear), so with the
+	 * Samsung UAIF0 link I2S | NB_NF | CBS_CFS and cs47l93's AIF1 I2S (BCLK_INV 0, LRCLK_INV 0) the two
+	 * sides sampled on opposite BCLK edges. Keep polarity 1 whenever UAIF0 is active (recording or
+	 * headphones) and clear it in uaif0_release() when both are done, matching startup/shutdown. */
+	(void)poke(&abox, "UAIF0_CTRL1 (NB_NF: BCLK_POLARITY 1)", ABOX_UAIF_CTRL1(0), uaif1_ctrl1());
 	(void)poke_bits(&abox, "UAIF0_CTRL0 (master, DATA_MODE 1, IRQ_MODE 0)", ABOX_UAIF_CTRL0(0),
 	    UAIF_MODE_MASTER | UAIF_DATA_MODE | UAIF_IRQ_MODE, UAIF_MODE_MASTER | UAIF_DATA_MODE);
 	(void)poke_bits(&abox, "SYSPOWER_CTRL (DRAM on)", ABOX_SYSPOWER_CTRL, 1, 1);
@@ -1729,6 +1736,7 @@ uaif0_prepare(void)
 static void
 uaif0_release(void)
 {
+	(void)poke_bits(&abox, "UAIF0_CTRL1 (BCLK_POLARITY 0 for idle)", ABOX_UAIF_CTRL1(0), UAIF_BCLK_POLARITY, 0);
 	(void)poke_bits(&abox, "QCHANNEL_DISABLE (BCLK_UAIF0 back)", ABOX_QCHANNEL_DISABLE, QCHANNEL_BCLK_UAIF0, 0);
 	if (rec_pins_set) {
 		(void)poke_bits(&gpio, "gpb0 CON (idle)", GPIO_GPB0 + GPIO_CON, UAIF0_PINS_MASK, 0);
