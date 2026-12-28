@@ -226,7 +226,7 @@ diff --git a/osfmk/mach/arm/thread_status.h b/osfmk/mach/arm/thread_status.h
 diff --git a/bsd/conf/files b/bsd/conf/files
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -144,6 +144,7 @@
+@@ -144,9 +144,10 @@
  bsd/dev/hakios.exynos_abox.c	optional scion_generic_arm64
  bsd/dev/hakios.max98512.c	optional scion_generic_arm64
  bsd/dev/hakios.cs47l93.c	optional scion_generic_arm64
@@ -234,3 +234,6 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  bsd/dev/hakios.ssp.c	optional scion_generic_arm64
  bsd/dev/hakios.shannon.c	optional scion_generic_arm64
  bsd/dev/starlte_fw.c	optional scion_generic_arm64
+ bsd/dev/starlte_gpu.c	optional scion_generic_arm64
+ bsd/dev/starlte_mfc.c	optional scion_generic_arm64
+ bsd/dev/starlte_mfc_dec.c	optional scion_generic_arm64
