@@ -19,5 +19,15 @@
 #else
 #define XNU_NO_TYPE_BUILTINS                     0       /* Apple's clang: the real ones */
 #endif
+/*
+ * C23's __builtin_clzg/__builtin_ctzg (clang 19 and later; xnu-12377's osfmk/kern/bits.h uses them): the width-less
+ * forms for a 64-bit argument on older stock clang (Ubuntu 24.04's clang 18), with the same zero fallback.
+ */
+#if !__has_builtin(__builtin_clzg)
+#define __builtin_clzg(x, zero)                  ((x) ? __builtin_clzll((unsigned long long)(x)) : (zero))
+#endif
+#if !__has_builtin(__builtin_ctzg)
+#define __builtin_ctzg(x, zero)                  ((x) ? __builtin_ctzll((unsigned long long)(x)) : (zero))
+#endif
 #endif
 #endif
