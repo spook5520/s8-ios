@@ -44,9 +44,21 @@
 #define CHIP                    0x48
 
 #ifdef EXYNOS_TOUCH_HSI2C_PA
+/*
+ * Galaxy S8 (dreamlte, Exynos 8895): hsi2c_23 / USI09, USI v1 (usi_mode = 3 tells hakios_hsi2c_power()
+ * to write 3 = SW_CONF_I2C0_1 to the mode word instead of 4 for the S9's USI v2).
+ */
 static struct hakios_hsi2c bus = {
 	.name = "s6sy761",
 	.regs_pa = EXYNOS_TOUCH_HSI2C_PA,
+	.usi_mode_pa = EXYNOS_TOUCH_USI_MODE_PA,
+	.usi_mode = EXYNOS_TOUCH_USI_MODE,
+	.cmu_pa = EXYNOS_TOUCH_CMU_PA, .cmu_size = 0x4000,
+	.gates = { 0x20AC, 0x20B0 }, .ngates = 2,   /* USI09 I_PCLK, USI09 I_SCLK_USI */
+	.qch = 0x3058,                               /* QCH_CON_USI09_QCH */
+	.mux = 0x0240,                               /* PLL_CON0_MUX_CLKCMU_PERIC1_USI09_USER */
+	.pins_pa = EXYNOS_TOUCH_PINCTRL_PA,          /* PERIC1 pinctrl, bank gpe3: pins 0 (SDA) & 1 (SCL) */
+	.pins_mask = 0xffu, .pins_want = 0x22u,
 	.ipclk_mhz = 26, .bus_hz = 400000,
 };
 #else
@@ -114,6 +126,12 @@ static inline uint32_t
 rd(vm_offset_t base, uint32_t off)
 {
 	return *(volatile uint32_t *)(base + off);
+}
+
+static inline void
+wr(vm_offset_t base, uint32_t off, uint32_t v)
+{
+	*(volatile uint32_t *)(base + off) = v;
 }
 
 /* write a command byte and its data to the chip */
@@ -390,11 +408,18 @@ touch_thread(void *arg, __unused wait_result_t wr_)
 		goto out;
 	}
 
-	say("s6sy761: step 2: the clocks of USI03 on, USI03 to I2C, its pins to I2C\n");
+	say("s6sy761: step 2: the clocks of the USI on, the USI to I2C, its pins to I2C\n");
+	/*
+	 * The vendor's attn-input state left gpa1-0 with a pull-down (PUD 1), which holds the active-low
+	 * IRQ line low even with no event. Clear the pull so the board's pull-up governs the level.
+	 */
+	wr(alive, GPA1 + 8, rd(alive, GPA1 + 8) & ~0xfu);
 	hakios_hsi2c_power(&bus);
-	say("s6sy761: now: USI03 mode %x, gpp1 CON %x\n",
+	say("s6sy761: now: USI mode %x, I2C pins CON %x PUD %x, IRQ CON %x PUD %x DAT %x\n",
 	    bus.usi ? *(volatile uint32_t *)bus.usi : 0,
-	    bus.pins ? *(volatile uint32_t *)bus.pins : 0);
+	    bus.pins ? *(volatile uint32_t *)bus.pins : 0,
+	    bus.pins ? *(volatile uint32_t *)(bus.pins + 8) : 0,
+	    rd(alive, GPA1) & 0xf, rd(alive, GPA1 + 8) & 0xf, (rd(alive, GPA1 + 4) >> IRQ_PIN) & 1);
 	if (++step >= steps) {
 		goto out;
 	}

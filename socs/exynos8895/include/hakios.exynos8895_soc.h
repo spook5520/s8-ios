@@ -68,8 +68,21 @@
 #define EXYNOS_KEYS_BANK_GPA0                 0x020          /* B */
 #define EXYNOS_KEYS_BANK_GPA2                 0x060          /* B */
 
-/* Touch: S6SY761 on hsi2c_23 (USI09, already ungated & muxed by shim/dreamlte) */
+/*
+ * Touch: S6SY761 at 0x48 on hsi2c_23 (USI09 of PERIC1). Unlike the S9's shim boot, neither
+ * Mu-Silicium nor our XNULoader ungates USI09 or muxes its pins, so the driver does it:
+ *   HSI2C         0x108E0000        hsi2c@108E0000 (USI09's I2C0)
+ *   SYSREG_PERIC1 0x1082101C        USI09 SW_CONF: 3 = I2C0_1 (USI v1)
+ *   CMU_PERIC1    0x10800000        gates +0x20AC (I_PCLK) and +0x20B0 (I_SCLK_USI), QCH +0x3058,
+ *                                   mux +0x0240 (bit 4: 0 = OSCCLK 26 MHz)
+ *   PINCTRL_PERIC1 0x10980120       gpe3 CON: pins 0 and 1, function 2 (I2C), PUD +8 cleared
+ * From the vendor dreamlte.dt (hsi2c@108E0000, hsi2c23-bus) and Samsung's 8895 cmucal-sfr.c.
+ */
 #define EXYNOS_TOUCH_HSI2C_PA                 0x108E0000UL   /* B */
+#define EXYNOS_TOUCH_USI_MODE_PA              0x1082101CUL   /* B */
+#define EXYNOS_TOUCH_USI_MODE                 3U             /* USI v1 SW_CONF_I2C0_1 */
+#define EXYNOS_TOUCH_CMU_PA                   0x10800000UL   /* B */
+#define EXYNOS_TOUCH_PINCTRL_PA               0x10980120UL   /* B */
 
 /*
  * ABOX, the audio block (drivers/audio/abox/hakios.exynos_abox.c, abox=N; the Galaxy S8 and S8+'s speaker path). The
