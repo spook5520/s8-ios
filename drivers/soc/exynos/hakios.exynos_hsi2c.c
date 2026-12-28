@@ -22,6 +22,7 @@
 #include <mach/mach_time.h>
 #include <mach/mach_types.h>
 #include <sys/hakios.exynos_hsi2c.h>
+#include <sys/kauth.h>          /* kprintf(): reaches the loader's memory log when early_log=1 */
 
 /* A controller can be described by two drivers (the Note8's S2MPB02 is both the camera's PMIC and the
  * flashlight). They use separate bus structs and virtual mappings of the same registers, so the transfers

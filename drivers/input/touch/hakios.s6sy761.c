@@ -403,7 +403,7 @@ touch_thread(void *arg, __unused wait_result_t wr_)
 	uint32_t steps = (uint32_t)(uintptr_t)arg, step = 0, error;
 	uint8_t answer[16];
 
-	say("s6sy761: step 1: map the HSI2C, the PERIC0 clocks and system register, the pins\n");
+	say("s6sy761: step 1: map the HSI2C, its clocks and USI mode register, the pins\n");
 	alive = ml_io_map(ALIVE_PA, 0x1000);
 	if (!alive || !hakios_hsi2c_map(&bus, say)) {
 		goto out;
@@ -428,8 +428,11 @@ touch_thread(void *arg, __unused wait_result_t wr_)
 	 */
 	wr(alive, GPA1 + 8, rd(alive, GPA1 + 8) & ~0xfu);
 	hakios_hsi2c_power(&bus);
-	say("s6sy761: now: USI mode %x, I2C pins CON %x PUD %x, IRQ CON %x PUD %x DAT %x\n",
+	say("s6sy761: now: USI mode %x, CMU mux %x gates %x %x QCH %x, I2C pins CON %x PUD %x, IRQ CON %x PUD %x DAT %x\n",
 	    bus.usi ? *(volatile uint32_t *)bus.usi : 0,
+	    bus.mux ? rd(bus.cmu, bus.mux) : 0,
+	    bus.ngates > 0 ? rd(bus.cmu, bus.gates[0]) : 0, bus.ngates > 1 ? rd(bus.cmu, bus.gates[1]) : 0,
+	    bus.qch ? rd(bus.cmu, bus.qch) : 0,
 	    bus.pins ? *(volatile uint32_t *)bus.pins : 0,
 	    bus.pins ? *(volatile uint32_t *)(bus.pins + 8) : 0,
 	    rd(alive, GPA1) & 0xf, rd(alive, GPA1 + 8) & 0xf, (rd(alive, GPA1 + 4) >> IRQ_PIN) & 1);
