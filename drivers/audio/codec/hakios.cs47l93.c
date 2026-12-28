@@ -33,7 +33,8 @@
  *              reset let go; the ID (0x0000) and the revision read; BOOT_DONE waited for and acknowledged
  *   3  jack    the jack detection on (JD1, JD2, the clamp in mode 8) and its state read
  *   4  clocks  MCLK1 (the SoC's CLKOUT0, 26 MHz) on; FLL1 from it to 49.152 MHz, locked; SYSCLK 98.304 MHz from FLL1;
- *              SAMPLE_RATE_1 48 kHz
+ *              SAMPLE_RATE_1 48 kHz; the 32 kHz clock on, divided from SYSCLK (fix98: CP2/LDO2 and the DMIC paths
+ *              need it)
  *   5  mic     MICVDD 3.0 V, MICBIAS1 1.8 V and its switch 1A; IN3L (the main microphone, digital) on
  *   6  AIF1    AIF1 a slave I2S of 2 x 16 bits at 48 kHz, sending IN3L on both slots; the headphones' mixers from AIF1RX1/2
  *              (the output itself stays off)
@@ -528,6 +529,7 @@ step_jack(void)
  */
 #define PMU_PA                  0x14060000UL
 #define PMU_CLKOUT0             0x0A00
+#define CLOCK_32K_1             0x0100  /* CLK_32K_ENA 6, CLK_32K_SRC [1:0]: 10 = SYSCLK automatically divided */
 #define SYSTEM_CLOCK_1          0x0101
 #define SAMPLE_RATE_1           0x0102
 #define FLL1                    0x0170  /* CONTROL_n at +n (1-6), the gains +8, CONTROL_10 +0xA, _11 +0xB, DIGITAL_TEST_1 +0xD */
@@ -653,6 +655,21 @@ step_clocks(void)
 	    !set("SYSTEM_CLOCK_1 (SYSCLK_ENA)", SYSTEM_CLOCK_1, 0x0040, 0x0040)) {
 		return false;
 	}
+	/* fix98: the 32 kHz clock. The CS42L92's 4.16.5 and 4.19.2: the 32 kHz clock circuit is required for the
+	 * DMIC/debounce logic and, "the 32-kHz clock must be configured and enabled if CP2 is enabled in its normal
+	 * operating mode. The 32-kHz clock is not required in bypass mode". This driver runs CP2 in normal mode
+	 * (MIC_CHARGE_PUMP_1.CPMIC_ENA, CPMIC_BYPASS 0), and before fix98 it never enabled the 32 kHz clock, so
+	 * CP2 never pumped: MICVDD/LDO2 and with it MICBIAS1 (the digital microphone's supply) stayed dead and IN3L
+	 * converted an unpowered DMIC's floating data into the full-scale noise of the fix96/97 recordings, even
+	 * though every register read back as written. Table 4-104: Clock_32k_1 (0x0100), CLK_32K_ENA bit 6,
+	 * CLK_32K_SRC [1:0] = 10 takes SYSCLK automatically divided (the reset value of the source; SYSCLK is
+	 * 98.304 MHz = 16 x 6.144, so SYSCLK_FRAC 0 holds and the divider produces 32.768 kHz). Samsung's
+	 * madera_configure_clk32k() does the same at madera_dev_init(); its default source is MCLK2, which this
+	 * board's wiring does not confirm, while SYSCLK is certainly running here. */
+	if (!set("CLOCK_32K_1 (32 kHz clock on, from SYSCLK)", CLOCK_32K_1, 0x0043, 0x0042)) {
+		return false;
+	}
+	delay(1000);
 	clocked = true;
 	return true;
 }
@@ -669,8 +686,7 @@ step_clocks(void)
  * 129 to 154, 0.5 to 13 dB up); here cs47l93_mic_vol, 0x90 (+8 dB) by default.
  */
 #define MIC_CHARGE_PUMP_1       0x0200  /* CPMIC_ENA 0, CPMIC_BYPASS 1, CPMIC_DISCH 2 */
-#define LDO2_CONTROL_1          0x0213  /* LDO2_VSEL [10:5], LDO2_DISCH 2, LDO2_ENA 0 */
-#define LDO2_ENA                (1u << 0)
+#define LDO2_CONTROL_1          0x0213  /* LDO2_VSEL [10:5], LDO2_DISCH 2 (Table 4-124: no bit 0 on this part) */
 #define MIC_BIAS_CTRL_1         0x0218  /* MICB1_ENA 0, BYPASS 1, DISCH 2, RATE 3, LVL [8:5], EXT_CAP 15 */
 #define MIC_BIAS_CTRL_5         0x021C  /* MICB1A_ENA 0, MICB1A_DISCH 1, MICB1B 4-5, MICB1C 8-9 */
 #define INPUT_ENABLES           0x0300  /* IN3L_ENA 5 */
@@ -696,11 +712,13 @@ step_mic(void)
 {
 	uint16_t status = 0;
 
-	/* MICVDD: the node's micvdd, 3.0 V (VSEL 0x24). madera's micsupp driver (arizona-micsupp.c / Samsung's
-	 * madera-micsupp.c) switches it on with MIC_CHARGE_PUMP_1.CPMIC_ENA in regulated mode (CPMIC_BYPASS 0), which
-	 * is what the next line does; fix96 also set LDO2_CONTROL_1.LDO2_ENA (bit 0) defensively, and the fix96 log
-	 * (03e4 -> 0485) shows the recording did not change, so the charge pump bit was already doing the work. */
-	if (!set("LDO2_CONTROL_1 (MICVDD 3.0 V, LDO2_ENA 1)", LDO2_CONTROL_1, 0x07E0 | LDO2_ENA, (0x24 << 5) | LDO2_ENA) ||
+	/* MICVDD: the node's micvdd, 3.0 V (VSEL 0x24, Table 4-125). madera's micsupp driver (arizona-micsupp.c /
+	 * Samsung's madera-micsupp.c) switches it on with MIC_CHARGE_PUMP_1.CPMIC_ENA in regulated mode
+	 * (CPMIC_BYPASS 0) and only sets LDO2_VSEL: Table 4-124's LDO2_Control_1 has LDO2_VSEL [10:5] and
+	 * LDO2_DISCH (bit 2, left at its reset value 1), no enable bit. fix96 wrote a bit 0 ("LDO2_ENA") that is
+	 * not a field of the CS42L92 and made no difference (03e4 -> 0485, same recording); fix98 drops it. Also
+	 * from fix98: CP2/LDO2 need the 32 kHz clock that step 4 now turns on, otherwise MICVDD never rises. */
+	if (!set("LDO2_CONTROL_1 (MICVDD 3.0 V)", LDO2_CONTROL_1, 0x07E0, 0x24 << 5) ||
 	    !set("MIC_CHARGE_PUMP_1 (CPMIC_ENA, no bypass)", MIC_CHARGE_PUMP_1, 0x0003, 0x0001)) {
 		return false;
 	}
