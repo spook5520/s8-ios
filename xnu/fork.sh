@@ -8,7 +8,22 @@
 _scion_profile_get() { OS_PROFILE_QUIET=1 python3 "$HERE/../tools/os-profile.py" get "$1" 2>/dev/null; }
 FORK_COMMIT=$(_scion_profile_get fork_commit || true)
 [ -n "$FORK_COMMIT" ] || { echo "fork: the profile $(OS_PROFILE_QUIET=1 python3 "$HERE/../tools/os-profile.py" name) names no fork_commit: the kernel tree is a commit of Scion-Project/xnu (docs/xnu-fork.md)" >&2; exit 1; }
+# fork_copy_files [KEEP]: this repository's files the tree takes (fork_copy: "SOURCE TARGET [ATTRIBUTE]" lines, SOURCE from
+# the repository root): shared drivers that live here, not in the fork. The current directory is the tree. KEEP: leave the
+# files the tree already has (a patch brought its own copy of them: xnu/apply-series.sh, the STARLTE profiles).
+fork_copy_files() {
+	local keep=$1 s src dst
+	s=$(_scion_profile_get fork_copy || true)
+	[ -n "$s" ] || return 0
+	grep -v '^#' "$HERE/../$s" | while read -r src dst _; do
+		[ -n "$src" ] || continue
+		if [ -n "$keep" ] && [ -e "$dst" ]; then continue; fi
+		mkdir -p "$(dirname "$dst")" && cp -p "$HERE/../$src" "$dst" || { echo "fork: copy $src $dst failed" >&2; exit 1; }
+		echo "/$dst" >> .git/info/exclude
+	done || return 1
+}
 # fork_checkout DIR: DIR is the fork at the profile's commit, on the branch "hakios", and the current directory
+# env: FORK_SKIP_COPY  leave fork_copy to the caller (xnu/apply-series.sh copies it after its patches)
 fork_checkout() {
 	local url=${XNU_FORK_URL:-$(_scion_profile_get xnu_fork)} branch=$(_scion_profile_get fork_branch || true) s
 	git init -q "$1"
@@ -23,14 +38,7 @@ fork_checkout() {
 			{ echo "fork: $s failed" >&2; return 1; }
 		git ls-files --others --exclude-standard | sed 's|^|/|' >> .git/info/exclude   # staged, not the fork's: kept out of git status
 	done
-	# this repository's files the tree takes (fork_copy: "SOURCE TARGET" lines): shared drivers that live here, not in the fork
-	s=$(_scion_profile_get fork_copy || true)
-	if [ -n "$s" ]; then
-		grep -v '^#' "$HERE/../$s" | while read -r src dst; do
-			[ -n "$src" ] || continue
-			mkdir -p "$(dirname "$dst")" && cp -p "$HERE/../$src" "$dst" || { echo "fork: copy $src $dst failed" >&2; exit 1; }
-			echo "/$dst" >> .git/info/exclude
-		done || return 1
-	fi
+	# this repository's files the tree takes (fork_copy): shared drivers that live here, not in the fork
+	[ -n "${FORK_SKIP_COPY:-}" ] || fork_copy_files || return 1
 	echo "fork: $1: $url ${branch:-?} at ${FORK_COMMIT:0:12}"
 }
