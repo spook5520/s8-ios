@@ -48,15 +48,24 @@ jobs:
       - name: Theos + Linux cctools + iPhoneOS 16.5 SDK
         run: bash ci/setup-theos.sh
 
-      - name: iPhoneOS 26 SDK (for the xnu-12377 base)
+      - name: iPhoneOS SDK for the profile (26 for ios-26, 27 for ios-27)
+        env:
+          OS_PROFILE: ${{ inputs.profile }}
         run: |
           set -euo pipefail
+          # the profile's `sdk` (26 or 27): the xnu-12377 base's kernel SDK is made from an iPhoneOS SDK of that version
+          sdk=$(OS_PROFILE_QUIET=1 python3 tools/os-profile.py get sdk)
+          case "$sdk" in
+            26) sdkdir=iPhoneOS26.0.sdk ;;
+            27) sdkdir=iPhoneOS27.0.sdk ;;
+            *) echo "no SDK known for sdk=$sdk" >&2; exit 1 ;;
+          esac
           mkdir -p "$THEOS/sdks"
-          rm -rf "$THEOS/sdks-ios26"
-          git clone --depth 1 --filter=blob:none --sparse https://github.com/xybp888/iOS-SDKs.git "$THEOS/sdks-ios26"
-          git -C "$THEOS/sdks-ios26" sparse-checkout set iPhoneOS26.0.sdk
-          test -d "$THEOS/sdks-ios26/iPhoneOS26.0.sdk/usr/include"
-          ln -sfn "$THEOS/sdks-ios26/iPhoneOS26.0.sdk" "$THEOS/sdks/iPhoneOS26.0.sdk"
+          rm -rf "$THEOS/sdks-xnu"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/xybp888/iOS-SDKs.git "$THEOS/sdks-xnu"
+          git -C "$THEOS/sdks-xnu" sparse-checkout set "$sdkdir"
+          test -d "$THEOS/sdks-xnu/$sdkdir/usr/include"
+          ln -sfn "$THEOS/sdks-xnu/$sdkdir" "$THEOS/sdks/$sdkdir"
           ls -la "$THEOS/sdks/"
 
       - name: Kernel tree (xnu/apply.sh)
