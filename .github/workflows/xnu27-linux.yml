@@ -68,6 +68,15 @@ jobs:
           ln -sfn "$THEOS/sdks-xnu/$sdkdir" "$THEOS/sdks/$sdkdir"
           ls -la "$THEOS/sdks/"
 
+      - name: Scion kernel snapshot (ios-27 fork_copy sources)
+        if: inputs.profile == 'ios-27'
+        run: |
+          set -euo pipefail
+          curl -fsSL https://codeload.github.com/Scion-Project/scion-kernel/tar.gz/7b94c04742d4840dfd1a96e9dd32eb08466180ce -o /tmp/scion-kernel.tar.gz
+          mkdir -p scion-kernel
+          tar -xzf /tmp/scion-kernel.tar.gz -C scion-kernel --strip-components=1
+          ls scion-kernel/drivers/power/exynos/suspend/hakios.sweet_suspend_hw.h
+
       - name: Kernel tree (xnu/apply.sh)
         env:
           OS_PROFILE: ${{ inputs.profile }}
