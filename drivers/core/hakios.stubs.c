@@ -237,6 +237,8 @@ bool hakios_abox_headphones(__unused bool on) { return false; }      /* the code
 #ifndef HAKIOS_CS47L93
 void hakios_cs47l93_console(__unused const char *arg) {}        /* the USB console's "codec": nothing to drive */
 void hakios_cs47l93_quiesce(void) {}
+int hakios_cs47l93_aif_state(void);
+int hakios_cs47l93_aif_state(void) { return -1; }                /* no codec: AIF1 is not coming; "abox rec" does not wait */
 #endif
 #ifndef HAKIOS_MAX98512
 void hakios_max98512_quiesce(void) {}

@@ -744,6 +744,7 @@ step_mic(void)
 #define MIX_0DB                 0x80    /* 0x40 << 1 */
 
 static bool aif_on;
+static volatile bool aif_pending;       /* a run is making its way to step 6 (fix92: "abox rec" waits for it) */
 
 static bool
 step_aif(void)
@@ -773,8 +774,23 @@ step_aif(void)
 		return false;
 	}
 	aif_on = true;
+	aif_pending = false;
 	say("cs47l93: 6: AIF1 sends IN3L (the main microphone) on both slots once UAIF0 clocks it: \"abox rec S\" records it\n");
 	return true;
+}
+
+/*
+ * fix92: whether the codec's AIF1 (its microphone's way to ABOX's UAIF0) is on: 1 on, 0 a run on its way to
+ * step 6 will make it, -1 it is not coming (cs47l93 below 6, or the run failed). hakios.exynos_abox.c's
+ * "abox rec" waits for 1 before it starts at boot: fix86's first 0.44 s were the codec's silence.
+ */
+int
+hakios_cs47l93_aif_state(void)
+{
+	if (aif_on) {
+		return 1;
+	}
+	return aif_pending ? 0 : -1;
 }
 
 /* ---- the headphones (cs47l93_hp=1; THE HEADPHONES in the header) ------------------------------------------------------ */
@@ -896,13 +912,16 @@ run(void)
 {
 	bool (*const fn[STEPS])(void) = { step_look, step_power, step_jack, step_clocks, step_mic, step_aif };
 
+	aif_pending = steps >= STEPS;
 	say("cs47l93: the audio codec, %u step%s of %u\n", steps, steps == 1 ? "" : "s", STEPS);
 	for (step = 1; step <= steps && step <= STEPS; step++) {
 		if (!fn[step - 1]()) {
+			aif_pending = false;
 			say("cs47l93: %u: failed; nothing more is done\n", step);
 			return;
 		}
 	}
+	aif_pending = false;
 	say("cs47l93: the first %u step%s done\n", step - 1, step == 2 ? "" : "s");
 	if (hp_enabled && step > STEPS && !hp_watching) {
 		thread_t thread;

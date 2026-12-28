@@ -1642,6 +1642,22 @@ rec_levels(uint32_t frames)
 		    ch == 0 ? "left (AIF1TX1)" : "right (AIF1TX2)", frames, mean, frames ? isqrt64(squares / frames) : 0, peak,
 		    zeroes);
 	}
+	/* fix92: is it a signal or one pattern held? the left channel's first samples, and how often a sample differs
+	 * from the one before it in the same channel (noise changes nearly always; a stuck pattern rarely or never) */
+	{
+		char row[220];
+		uint32_t changes = 0, k;
+
+		for (uint32_t i = 1; i < frames; i++) {
+			changes += s[2 * i] != s[2 * i - 2];
+		}
+		row[0] = 0;
+		for (k = 0; k < 8 && k < frames; k++) {
+			snprintf(row + strlen(row), sizeof(row) - strlen(row), " %u", (unsigned)(uint16_t)s[2 * k]);
+		}
+		say("abox: rec: left's first samples:%s; %u of %u differ from the one before\n", row, changes,
+		    frames > 0 ? frames - 1 : 0);
+	}
 	/* the level every 100 ms (the left channel), to see a sound come and go */
 	for (uint32_t at = 0; at + 4800 <= frames; at += 4800 * 5) {
 		char row[200];
@@ -1777,12 +1793,43 @@ rec_stop(void)
 	}
 }
 
+extern int hakios_cs47l93_aif_state(void);       /* drivers/audio/codec/hakios.cs47l93.c: 1 on, 0 on its way, -1 not coming */
+
+/*
+ * fix92: at boot the codec's own thread takes its time (2 s, then the chip powered and its clocks made): fix86's
+ * recording began with the codec's AIF1 still off, so its first 0.44 s were zeroes and the levels were of less
+ * than the window asked for. Wait (at most 5 s) for AIF1 before the capture starts.
+ */
+static void
+rec_wait_codec(void)
+{
+	uint64_t began = now_us(), waited = 0;
+	int state;
+
+	for (;;) {
+		state = hakios_cs47l93_aif_state();
+		waited = now_us() - began;
+		if (state != 0 || waited >= 5000000) {
+			break;
+		}
+		delay_for_interval(1, NSEC_PER_MSEC);
+	}
+	if (state > 0) {
+		say("abox: rec: the codec's AIF1 is on; waited %llu us for it\n", waited);
+	} else if (state == 0) {
+		say("abox: rec: the codec's AIF1 is still off after %llu us: recording anyway\n", waited);
+	} else {
+		say("abox: rec: the codec's AIF1 is not coming (cs47l93 below step 6, or its run failed): recording anyway\n");
+	}
+}
+
 static bool
 step_rec(void)
 {
 	uint32_t want = rec_secs * BYTES_PER_SECOND, got = 0, last = 0, s = 0, second = 0, moved = 0;
 	uint64_t start, until, took, next_say;
 
+	rec_wait_codec();
 	if (!rec_prepare()) {
 		rec_stop();
 		return false;
