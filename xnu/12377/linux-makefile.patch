@@ -191,3 +191,12 @@ diff --git a/iokit/Kernel/IOUserServer.cpp b/iokit/Kernel/IOUserServer.cpp
  
  kern_return_t
  IOUserServer::RegisterService_Impl()
+diff --git a/osfmk/mach/arm/thread_status.h b/osfmk/mach/arm/thread_status.h
+--- a/osfmk/mach/arm/thread_status.h
++++ b/osfmk/mach/arm/thread_status.h
+@@ -1055,3 +1055,3 @@
+ typedef __uint128_t uint128_t;
+-typedef uint64_t uint64x2_t __attribute__((neon_vector_type(2)));
+-typedef uint32_t uint32x4_t __attribute__((neon_vector_type(4)));
++typedef uint64_t uint64x2_t __attribute__((vector_size(16)));
++typedef uint32_t uint32x4_t __attribute__((vector_size(16)));
