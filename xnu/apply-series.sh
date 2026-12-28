@@ -21,6 +21,13 @@ DIR=$(cd "$(dirname "$DIR")" && pwd)/$(basename "$DIR")
 trap 'echo "apply-series.sh: failed; removing the incomplete $DIR" >&2; rm -rf "$DIR"' ERR
 # Scion-Project/xnu at the profile's commit: Apple's tag with the imports, Scion's changes and what its scripts stage, as commits
 fork_checkout "$DIR"
+# This repository's patches for the 12377 base, applied in name order on the fork's tree (xnu/12377/*.patch): what the fork's
+# series does not carry yet. linux-makefile.patch: the Makefile and MakeInc.top ask /usr/sbin/sysctl for hw.physicalcpu,
+# hw.logicalcpu and hw.memsize, which Linux's sysctl does not have (xnu-8796's series had the same change; 12377's did not).
+for _p in "$HERE"/12377/*.patch; do
+	[ -f "$_p" ] || continue
+	(cd "$DIR" && git apply "$_p") || { echo "apply-series.sh: $_p does not apply to the fork's tree" >&2; false; }
+done
 NDRIVERS=0
 if [ "$(_scion_profile_get drivers || true)" = none ]; then
 echo "apply-series.sh: this profile carries its own drivers (drivers none), none is taken from drivers/"
