@@ -23,11 +23,29 @@ trap 'echo "apply-series.sh: failed; removing the incomplete $DIR" >&2; rm -rf "
 fork_checkout "$DIR"
 # This repository's patches for the 12377 base, applied in name order on the fork's tree (xnu/12377/*.patch): what the fork's
 # series does not carry yet. linux-makefile.patch: the Makefile and MakeInc.top ask /usr/sbin/sysctl for hw.physicalcpu,
-# hw.logicalcpu and hw.memsize, which Linux's sysctl does not have (xnu-8796's series had the same change; 12377's did not).
+# hw.logicalcpu and hw.memsize, which Linux's sysctl does not have (xnu-8796's series had the same change; 12377's did not);
+# SETUP/config/doconf's /bin/csh; and the two TestDextRematch iig sources (their pre-generated headers are not in a public SDK).
+# The *-starlte-* ones are the Exynos 8895 boards' (Galaxy S8/S8+ on the STARLTE machine layer): the S8+ port's ios27 patch
+# (Cypsix/s8plus-ios, ios27/kernel/s8plus-ios27.patch, against this fork commit) and this repository's dreamlte additions
+# (bsd/dev/dream_s6sy761.c, IOKitBSDInit.cpp, the 8895 SoC header); only a profile whose machine is STARLTE takes them.
+MACHINE_CONFIG=$(_scion_profile_get machine || true)
 for _p in "$HERE"/12377/*.patch; do
 	[ -f "$_p" ] || continue
+	case "$(basename "$_p")" in
+	*-starlte-*) [ "$MACHINE_CONFIG" = STARLTE ] || continue ;;
+	esac
 	(cd "$DIR" && git apply "$_p") || { echo "apply-series.sh: $_p does not apply to the fork's tree" >&2; false; }
 done
+# the ios-27 kernel's driver overlay (ios27/kernel/drivers/<path in the tree>): the files of the 8895 boards' drivers that differ
+# from the ones fork_copy took, laid over them; the S8+ port's (Cypsix/s8plus-ios, ios27/kernel/drivers) for the STARLTE profiles
+if [ "$MACHINE_CONFIG" = STARLTE ] && [ -d "$HERE/../ios27/kernel/drivers" ]; then
+	(cd "$HERE/../ios27/kernel/drivers" && find . -type f) | while read -r _f; do
+		_f=${_f#./}
+		mkdir -p "$DIR/$(dirname "$_f")"
+		cp -p "$HERE/../ios27/kernel/drivers/$_f" "$DIR/$_f"
+		echo "/$_f" >> "$DIR/.git/info/exclude"
+	done
+fi
 NDRIVERS=0
 if [ "$(_scion_profile_get drivers || true)" = none ]; then
 echo "apply-series.sh: this profile carries its own drivers (drivers none), none is taken from drivers/"

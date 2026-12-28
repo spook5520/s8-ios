@@ -11,6 +11,13 @@ KDKROOT_CLEAN="${KDKROOT:-}"
 KDKROOT_CLEAN="${KDKROOT_CLEAN%/}"
 KDK_CE_PATH=""
 
+# Not macOS and no Kernel Debug Kit (a Linux build): the fork's stand-in headers (EXTERNAL_HEADERS/scion-vmapple, which
+# MakeInc.def adds when KDKROOT is empty) stand in for these three; nothing to stage.
+if [ -z "${KDKROOT_CLEAN}" ] && [ "$(uname)" != Darwin ]; then
+    echo "No Kernel Debug Kit and not macOS: the fork's stand-ins (EXTERNAL_HEADERS/scion-vmapple) are used"
+    exit 0
+fi
+
 # Try KDKROOT from environment first
 if [ -n "${KDKROOT_CLEAN}" ] && [ -d "${KDKROOT_CLEAN}/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform/CoreEntitlements" ]; then
     KDK_CE_PATH="${KDKROOT_CLEAN}/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform/CoreEntitlements"
