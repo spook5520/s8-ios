@@ -674,8 +674,13 @@ step_clocks(void)
 #define MIC_BIAS_CTRL_5         0x021C  /* MICB1A_ENA 0, MICB1A_DISCH 1, MICB1B 4-5, MICB1C 8-9 */
 #define INPUT_ENABLES           0x0300  /* IN3L_ENA 5 */
 #define INPUT_ENABLES_STATUS    0x0301
-#define IN3L_CONTROL            0x0320  /* IN3L_HPF 15, IN3_DMIC_SUP [12:11], IN3_MODE 10 (0 analog, 1 digital) */
-#define IN3_MODE_DIGITAL        (1u << 10)      /* madera's "IN3 Mode" DAPM mux: Android sets it to Digital; 0 is analogue */
+#define IN3L_CONTROL            0x0320  /* IN3L_HPF 15, IN3_DMIC_SUP [12:11] (no MODE bit: IN3 is digital only on cs47l92/93) */
+/* fix95: DMIC3 shares its pins with IN1's right channel (IN1ARN/DMICCLK3, IN1ARP/DMICDAT3). The CS42L92 datasheet
+ * (4.2.11 DMIC Pin Configuration): "DMIC operation on input paths IN1-IN4 is selected using INn_MODE. If DMIC is
+ * selected, the respective DMICCLKn and DMICDATn pins are configured as digital outputs and inputs." IN1_MODE 0
+ * (reset, analogue) leaves those pins analogue: IN3 read a floating line (fix93: RMS ~10500, 99% samples differ). */
+#define IN1L_CONTROL            0x0310
+#define IN1_MODE_DIGITAL        (1u << 10)
 #define ADC_DIGITAL_VOLUME_3L   0x0321  /* IN_VU 9, IN3L_MUTE 8, IN3L_DIG_VOL [7:0] */
 #define DMIC3L_CONTROL          0x0322  /* IN3_OSR [10:8]: 5 is 3.072 MHz */
 
@@ -698,10 +703,9 @@ step_mic(void)
 		return false;
 	}
 	delay(5000);
-	/* fix94: IN3_MODE 1 (Digital): with it 0 (the reset, analogue) IN3L fed AIF1 a floating analogue input's
-	 * noise (fix92/93: RMS ~10500, 99% of samples different from the one before, both slots the same) */
-	if (!set("IN3L_CONTROL (HPF, IN3_MODE 1 digital, DMIC supply MICBIAS1)", IN3L_CONTROL, 0x8000 | 0x1800 | IN3_MODE_DIGITAL,
-	    0x8000 | 1u << 11 | IN3_MODE_DIGITAL) ||
+	if (!set("IN1L_CONTROL (IN1_MODE 1: digital; IN1ARN/IN1ARP become DMICCLK3/DMICDAT3)", IN1L_CONTROL,
+	    IN1_MODE_DIGITAL, IN1_MODE_DIGITAL) ||
+	    !set("IN3L_CONTROL (HPF, DMIC supply MICBIAS1)", IN3L_CONTROL, 0x8000 | 0x1800, 0x8000 | 1u << 11) ||
 	    !set("DMIC3L_CONTROL (OSR 3.072 MHz)", DMIC3L_CONTROL, 0x0700, 5u << 8) ||
 	    update(ADC_DIGITAL_VOLUME_3L, 0x03FF, (uint16_t)(0x0200 | (mic_vol & 0xFF))) != 0 ||      /* IN_VU reads 0 */
 	    !set("ADC_DIGITAL_VOLUME_3L (unmuted; IN_VU taken)", ADC_DIGITAL_VOLUME_3L, 0x01FF, (uint16_t)(mic_vol & 0xFF)) ||
