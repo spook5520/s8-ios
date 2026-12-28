@@ -563,10 +563,17 @@ block_start(void)
 	block_tables();
 	/* the logical units: the block devices that are not partitions of another */
 	if (!EFI_ERROR(BS->locate_handle_buffer(ByProtocol, &blk_guid, NULL, &count, &handles))) {
+		print("ufs: block I/O handles: %d\n", count);
 		for (uint64_t i = 0; i < count && nunits < BLOCK_MAX_UNITS; i++) {
 			efi_block_io *bio;
 			efi_device_path *dp;
 
+			if (!EFI_ERROR(BS->handle_protocol(handles[i], &blk_guid, (void **)&bio))) {
+				print("ufs: bio %d: media %d, %d blocks x %d, logical %d, ro %d, align %d\n", i,
+				    (uint64_t)bio->media->media_id, bio->media->last_block + 1,
+				    (uint64_t)bio->media->block_size, (uint64_t)bio->media->logical,
+				    (uint64_t)bio->media->read_only, (uint64_t)bio->media->io_align);
+			}
 			if (EFI_ERROR(BS->handle_protocol(handles[i], &blk_guid, (void **)&bio)) || bio->media->logical ||
 			    bio->media->block_size == 0 || bio->media->block_size > BLOCK_BUFFER_SIZE ||
 			    EFI_ERROR(BS->handle_protocol(handles[i], &dp_guid, (void **)&dp))) {
@@ -948,6 +955,14 @@ psci_call(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3)
 		smc_x3 = a3;
 		status = (int64_t)smc_call(function, a1, a2, NULL, NULL);
 		smc_x3 = 0;
+	}
+	/*
+	 * fix64: Exynos 8895's S-Boot returns PSCI errors as 32-bit values (NOT_SUPPORTED = 0xFFFFFFFF),
+	 * leaving the top 32 bits zero. Without sign extension AFFINITY_INFO's -1 looks like 4294967295
+	 * ("core is on, not the kernel's to take") and no secondary core is ever listed.
+	 */
+	if (((uint64_t)status >> 32) == 0 && ((uint32_t)status & 0x80000000u) != 0) {
+		status = (int64_t)(int32_t)status;
 	}
 	return status;
 }

@@ -286,8 +286,83 @@ diag_put_char(char c)
  * panic text, the message buffer and the panic buffer), into the second pstore record at 0x92004000 -- the
  * loader's own stays in the first. fix53 returned to the loader after ~25 s with 95121 bytes of kernel log
  * and the record never got out: the console echo of it (echo_kernel_log) blocked for minutes on this phone.
- * The record keeps the head of the log and its end (where the last words before the return are).
+ * fix61: with Darwin running the log is 400 KB; a fixed window sees none of it. Extract the lines that carry
+ * the boot's outcome (init, launchd, root switch, SpringBoard, daemons, errors) plus the log's tail.
  */
+static int
+diag_line_wanted(const char *s, uint64_t n)
+{
+	/* fix80: three priorities. 3: the boot's outcome (always kept, collected first); 2: the audio, Wi-Fi,
+	 * Bluetooth, haptics and touch paths' outcome; 1: the rest. fix74-79 lost "38 checks" / "home screen"
+	 * whenever a verbose subsystem (abox, brcmfmac msgbuf) filled the window first.
+	 * fix87b: fix87's log had 22 pairs of benign "panic_trace: PE_arm_debug_enable_trace enter/exit" and
+	 * several psci "stage 3" lines; both matched outcome[] and consumed the whole level-3 budget, so
+	 * "checks," / "home screen" / "initproc" vanished. Skip the trace chatter and keep stage 3 only as
+	 * an ordinary key, while promoting the touch chip's own outcome to level 3. */
+	static const char *const outcome[] = {
+		"checks,", "home screen", "initproc", "panic", "FAIL",
+		"ufs: synced", "the run is ending",
+		"s6sy761: boot status", "s6sy761: sense on", "s6sy761: step 6"
+	};
+	/* fix87b: keep the touch probe, HSI2C failure registers and HID hand-off alongside the previously
+	 * established audio / BT / haptics outcomes. */
+	static const char *const must[] = {
+		"s6sy761:", "s6sy761: hsi2c failed", "hakios: input:",
+		"max77705: haptic", "hakios: audio: the actuator", "ButtonHaptics",
+		"abox: 8: sink", "abox: headphones", "cs47l93: the jack",
+		"bt: patched", "brcmfmac: 5: THE GIC", "en0:",
+		/* fix92: the microphone (abox_mictest / abox_mic) had no line of its own in the digest: fix91's
+		 * file could not say whether the codec's AIF1 came up, when the recording began or what it held */
+		"abox: rec", "abox: 8: mictest", "cs47l93: 6:", "AIF1"
+	};
+
+	static const char *const keys[] = {
+		"=== init", "FAIL", "panic", "exited", "launchd.darwin",
+		"SpringBoard", "backboardd", "hakios:", "vfs_switch_root", "system image",
+		"rc.jobs", "hello_dyn", "memory:", "apfs:", "bluetoothd", "lsd[",
+		"Unable", "failed", "assert", "crash", "jetsam", "watchdog",
+		"psci: cpu", "stage 3", "CPU_ON uses", "ufs: own:", "ufs: nufs:",
+		"private/var", "HFS Plus", "data volume", "kept between boots",
+		"abox: step", "stream_start", "cs47l93: ID", "cs47l93: booted", "cs47l93: 3: the jack",
+		/* fix92: the UAIF0/WDMA1 register writes, and the line whose tail a mid-line head used to cut */
+		"band limit", "UAIF0", "WDMA1"
+	};
+	static const char *const skip[] = {
+		"com.apple.xpc.launchd|",
+		"panic_trace: PE_arm_debug_enable_trace"
+	};
+	int want = 0;
+
+	for (unsigned k = 0; k < sizeof(skip) / sizeof(skip[0]); k++) {
+		uint64_t sl = str_len(skip[k]);
+		for (uint64_t i = 0; i + sl <= n; i++) {
+			if (memcmp(s + i, skip[k], sl) == 0) {
+				return 0;
+			}
+		}
+	}
+	for (int level = 3; level >= 1 && want == 0; level--) {
+		const char *const *list = level == 3 ? outcome : level == 2 ? must : keys;
+		unsigned count = level == 3 ? (unsigned)(sizeof(outcome) / sizeof(outcome[0]))
+		               : level == 2 ? (unsigned)(sizeof(must) / sizeof(must[0]))
+		               : (unsigned)(sizeof(keys) / sizeof(keys[0]));
+		for (unsigned k = 0; k < count && want == 0; k++) {
+			uint64_t kl = str_len(list[k]);
+			for (uint64_t i = 0; i + kl <= n; i++) {
+				uint64_t j = 0;
+				while (j < kl && s[i + j] == list[k][j]) {
+					j++;
+				}
+				if (j == kl) {
+					want = level;
+					break;
+				}
+			}
+		}
+	}
+	return want;
+}
+
 static void
 diag_klog_dump(const char *klog, uint64_t len)
 {
@@ -296,7 +371,10 @@ diag_klog_dump(const char *klog, uint64_t len)
 	static const char hdr[] = "====0.000000\n", cut[] = "\n[...]\n";
 	uint64_t n = 0, a, end = DIAG_BASE + 0x4000 + 12 + DIAG_MAX;
 
-	if (klog == NULL || len == 0 || len > (1ULL << 20)) {
+	/* fix70b: the 1 MiB cap made the second record vanish when the kernel's log grew past it
+	 * (fix70: 1,066,908 bytes -> early return, no pmsg-ramoops-0 at all). The head/keys/tail
+	 * window below already truncates to DIAG_MAX, so any length is safe here. */
+	if (klog == NULL || len == 0) {
 		return;
 	}
 	h[0] = 0;
@@ -308,16 +386,78 @@ diag_klog_dump(const char *klog, uint64_t len)
 			d[n++] = (uint8_t)klog[i];
 		}
 	} else {
-		uint64_t head = 8000, tail = DIAG_MAX - (sizeof(hdr) - 1) - head - (sizeof(cut) - 1);
+		uint64_t room = DIAG_MAX - (sizeof(hdr) - 1) - (sizeof(cut) - 1);
+		uint64_t head = room * 10 / 100, key_budget = room * 70 / 100, tail = room - head - key_budget;
+		uint64_t key_end, p, head_end = head;
 
-		for (uint64_t i = 0; i < head; i++) {
+		/* fix92: the head ended at a byte count, in the middle of a line, and the key lines followed it
+		 * with nothing between: the digest read "...priority decay band lim" glued to "=== 38 checks, 0
+		 * failed ===" (fix86: "at 0xcc000000, 1440" + "=== 38 checks"), with the rest of that line in no
+		 * window at all -- a torn kernel log to whoever read the file. End the head at the last whole line
+		 * (the key scan below already skipped the rest of that line). A single line longer than the window
+		 * keeps the old cut. */
+		if (head_end > 0 && klog[head_end - 1] != '\n') {
+			uint64_t h = head_end;
+
+			while (h > 0 && klog[h - 1] != '\n') {
+				h--;
+			}
+			if (h > 0) {
+				head_end = h;
+			}
+		}
+		key_end = (sizeof(hdr) - 1) + head_end + key_budget;
+
+		/* fix66: the early UFS/PSCI/APFS mount lines were crowded out by later key matches.
+		 * fix76: two passes -- must-have outcome lines (priority 2) first, then the rest (1). */
+		for (uint64_t i = 0; i < head_end && i < len; i++) {
 			d[n++] = (uint8_t)klog[i];
+		}
+		for (int pass = 3; pass >= 1; pass--) {
+			p = head_end;
+			/* fix91: the head ends in the middle of a line; a key line is only ever a whole one */
+			if (p > 0 && klog[p - 1] != '\n') {
+				while (p < len && klog[p] != '\n') {
+					p++;
+				}
+				if (p < len) {
+					p++;
+				}
+			}
+			while (p < len && n < key_end) {
+				uint64_t e = p;
+				while (e < len && klog[e] != '\n' && e - p < 400) {
+					e++;
+				}
+				if (diag_line_wanted(klog + p, e - p) == pass && n + (e - p) + 1 <= key_end) {
+					for (uint64_t i = p; i < e; i++) {
+						d[n++] = (uint8_t)klog[i];
+					}
+					if (e < len) {
+						d[n++] = '\n';
+					}
+				}
+				p = e < len ? e + 1 : len;
+			}
 		}
 		for (unsigned i = 0; i < sizeof(cut) - 1; i++) {
 			d[n++] = (uint8_t)cut[i];
 		}
-		for (uint64_t i = len - tail; i < len; i++) {
-			d[n++] = (uint8_t)klog[i];
+		{
+			uint64_t t = len - tail;
+
+			/* fix91: the tail starts in the middle of a line as well */
+			if (t > 0 && klog[t - 1] != '\n') {
+				while (t < len && klog[t] != '\n') {
+					t++;
+				}
+				if (t < len) {
+					t++;
+				}
+			}
+			for (uint64_t i = t; i < len; i++) {
+				d[n++] = (uint8_t)klog[i];
+			}
 		}
 	}
 	for (a = (DIAG_BASE + 0x4000 + 64) & ~63ULL; a < end; a += 64) {
@@ -1720,7 +1860,15 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	for (const char *c = pi.cmdline; *c; c++) {
 		own_serial |= starts_with(c, "serial=");
 	}
-	const char *base_cmdline = (PLAT->uart != 0 && !own_serial) ? "debug=0x8 serial=3 " : "debug=0x8 ";
+	/*
+	 * fix87: debug=0x8 sets DB_KPRT in XNU, which sets disable_serial_output=false; on a phone with no
+	 * UART PE_init_kprintf() then falls back to console_write_unbuffered(), so every kprintf is painted
+	 * over SpringBoard's framebuffer. Keep debug=0x8 only when a real serial console is present. On the
+	 * phone every kprintf still reaches the loader's memory log through early_log=1 (and panics through
+	 * loader_log_panic), while console_quiet=1 keeps userland's /dev/console writes off the screen.
+	 */
+	const char *base_cmdline = (PLAT->uart != 0 && !own_serial) ?
+	    "debug=0x8 serial=3 early_log=1 " : "early_log=1 console_quiet=1 ";
 	uint32_t n = 0;
 	for (const char *c = base_cmdline; *c && n < BOOT_LINE_LENGTH - 1; c++) {
 		ba->commandLine[n++] = *c;
