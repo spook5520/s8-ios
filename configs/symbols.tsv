@@ -7,6 +7,7 @@ ABOX_DVFS	arg	abox_dvfs	Audio and battery	k	hakios.exynos_abox.c	ACPM's AUD DVFS
 ABOX_GAIN	arg	abox_gain	Audio and battery	k	hakios.exynos_abox.c	eighths of a dB of gain before the speakers' guard, 0 to 96 (0)
 ABOX_HPF	arg	abox_hpf	Audio and battery	k	hakios.exynos_abox.c	the guard's high-pass corner: 200 (the default), 150 or 120 Hz; lower lets more of the bass through
 ABOX_MIC	arg	abox_mic	Audio and battery	k	hakios.exynos_abox.c	with abox=8: /dev/hakios-mic, the codec's main microphone for iOS, recorded through UAIF0 and WDMA1
+ABOX_MICTEST	arg	abox_mictest	Audio and battery	k	hakios.exynos_abox.c	with abox=8: record abox_secs of the codec's microphone before the stream for iOS and say its levels (diagnostic)
 ABOX_MMU_OFF	arg	abox_mmu_off	Audio and battery	k	hakios.exynos_abox.c	refuse a translating SysMMU instead of switching it off (1: CTRL 0, as found needed on the S9)
 ABOX_RDMA_CTRL0	arg	abox_rdma_ctrl0	Audio and battery	k	hakios.exynos_abox.c	bits of RDMA0's CTRL0 besides ENABLE, to try a format there (none: as it reads after reset)
 ABOX_RDMA_CTRL1	arg	abox_rdma_ctrl1	Audio and battery	k	hakios.exynos_abox.c	RDMA0's CTRL1 (none: as it reads after reset)

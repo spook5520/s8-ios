@@ -60,6 +60,7 @@
  *   abox_rdma_fmt=0    leave RDMA0 CTRL0's FORMAT/FUNC/BUF_UPDATE and SBANK_LIMIT as they read (1: calliope's values)
  *   abox_ring_pa=PA    the ring at this physical address of abox_rmem (0xFB200000 + 40 MB) instead of the kernel's memory
  *   abox_mic=1         with abox=8: /dev/hakios-mic, the codec's main microphone for iOS, recorded through UAIF0 and WDMA1
+ *   abox_mictest=1     with abox=8: before the stream for iOS, record abox_secs of the codec's microphone through UAIF0 and WDMA1 and say its levels (a diagnostic for the static noise)
  *                      whenever iOS listens (its section below; the codec made ready by cs47l93=6); 0 or none: no device
  *
  * THE USB CONSOLE. "abox" on hakios.dwc3.c's console (usb_gadget=5) says the state of the path and the amplifiers' own
@@ -1252,6 +1253,7 @@ static volatile bool hp_on;                     /* iOS's sound goes to UAIF0 (th
 static volatile uint32_t hp_want;
 static bool live;                               /* WDMA1 runs for iOS */
 static uint32_t mic_for_ios;                    /* abox_mic: /dev/hakios-mic, fed through WDMA1 while iOS listens */
+static uint32_t mictest;                        /* abox_mictest: record the codec's microphone once before the stream for iOS */
 static uint32_t boot_tone;                      /* abox_tone: with abox=8, step 7's tone at boot too */
 
 static bool
@@ -2136,6 +2138,12 @@ abox_thread_run(void)
 			continue;
 		}
 		if (step == 8) {
+			if (mictest) {
+				say("abox: 8: mictest: %u s from the codec's microphone before the stream for iOS\n", rec_secs);
+				step = 9;
+				(void)step_rec();
+				step = 8;
+			}
 			step_sink();            /* returns only when the stream could not start or has failed */
 			say("abox: 8: the stream has stopped\n");
 			put_back();
@@ -2276,6 +2284,7 @@ hakios_exynos_abox_init(void)
 	PE_parse_boot_argn("abox_rdma_fmt", &rdma_fmt, sizeof(rdma_fmt));
 	PE_parse_boot_argn("abox_ring_pa", &ring_pa, sizeof(ring_pa));
 	PE_parse_boot_argn("abox_mic", &mic_for_ios, sizeof(mic_for_ios));
+	PE_parse_boot_argn("abox_mictest", &mictest, sizeof(mictest));
 	PE_parse_boot_argn("abox_tone", &boot_tone, sizeof(boot_tone));
 	busy = 1;
 	if (kernel_thread_start(abox_thread, NULL, &thread) == KERN_SUCCESS) {
