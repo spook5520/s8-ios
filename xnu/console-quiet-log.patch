@@ -1,0 +1,20 @@
+--- a/bsd/dev/arm/km.c
++++ b/bsd/dev/arm/km.c
+@@ -198,6 +198,17 @@
+ 		    (strncmp(head, "gfx: ", 5) == 0 || strncmp(head, "tl: ", 4) == 0 ||
+ 		    (len >= 17 && strncmp(head, "hakios-gl: after ", 17) == 0));
+ 		if (!kept) {
++			/* fix88b: console_quiet=1 keeps userland's console text off SpringBoard's framebuffer, but
++			 * the boot's outcome ("38 checks", "initproc", "SpringBoard: home screen") is written the
++			 * same way. Copy what is dropped into the loader's memory log so pstore still has it. */
++			char buf[256];
++			user_size_t chunk = len < sizeof(buf) ? len : sizeof(buf);
++
++			if (copyin(uio_curriovbase(uio), buf, chunk) == 0) {
++				for (user_size_t i = 0; i < chunk; i++) {
++					loader_log_putc(buf[i]);
++				}
++			}
+ 			uio_update(uio, uio_resid(uio));
+ 			return 0;
+ 		}

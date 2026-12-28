@@ -23,6 +23,9 @@ trap 'echo "apply.sh: failed; removing the incomplete $DIR" >&2; rm -rf "$DIR"' 
 # Scion-Project/xnu at the profile's commit: Apple's tag with Scion's changes, HFS Plus and the numbered patches as commits
 fork_checkout "$DIR"
 (cd "$DIR" && git apply --recount "$HERE/smp-low-entry.patch")
+# fix88b: console_quiet=1 keeps /dev/console off the desktop; keep the dropped userland boot
+# outcome in the loader's memory log so pstore still records "38 checks" and "home screen".
+(cd "$DIR" && git apply --recount "$HERE/console-quiet-log.patch")
 # the drivers are kept by subsystem (drivers/<subsystem>/), not at their place in Apple's tree: drivers/map says where
 # each one goes, one line per file: "<subsystem> <path in the tree>"
 NDRIVERS=0
