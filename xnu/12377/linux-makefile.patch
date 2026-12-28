@@ -194,11 +194,16 @@ diff --git a/iokit/Kernel/IOUserServer.cpp b/iokit/Kernel/IOUserServer.cpp
 diff --git a/osfmk/mach/arm/thread_status.h b/osfmk/mach/arm/thread_status.h
 --- a/osfmk/mach/arm/thread_status.h
 +++ b/osfmk/mach/arm/thread_status.h
-@@ -1055,5 +1055,5 @@
+@@ -1055,5 +1055,10 @@
  typedef __uint128_t uint128_t;
 -typedef uint64_t uint64x2_t __attribute__((neon_vector_type(2)));
 -typedef uint32_t uint32x4_t __attribute__((neon_vector_type(4)));
++#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++typedef uint64_t uint64x2_t __attribute__((neon_vector_type(2)));
++typedef uint32_t uint32x4_t __attribute__((neon_vector_type(4)));
++#else
 +typedef uint64_t uint64x2_t __attribute__((vector_size(16)));
 +typedef uint32_t uint32x4_t __attribute__((vector_size(16)));
++#endif
  
  struct arm_neon_saved_state32 {
