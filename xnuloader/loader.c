@@ -240,6 +240,9 @@ diag_flush_all(void)
 	__asm__ volatile ("dsb sy" : : : "memory");
 }
 
+static int pa_translates(uint64_t pa);
+static int starts_with(const char *s, const char *prefix);
+
 static void
 diag_start(void)
 {
@@ -249,6 +252,11 @@ diag_start(void)
 	static const char hdr[] = "====0.000000\n";
 
 	if (diag_on) {
+		return;
+	}
+	/* A firmware whose page tables do not cover DIAG_BASE must not fault here before
+	 * install_exception_hook() has even run (silent hang at the first print). */
+	if (!pa_translates(DIAG_BASE)) {
 		return;
 	}
 	diag_flush_all();          /* drop stale lines of an earlier run from the caches */
@@ -1625,6 +1633,21 @@ run_sweetxnu(const uint8_t *sx, uint32_t sx_size)
 		ba->commandLine[i] = h->cmdline[i];
 	}
 	ba->memSizeActual = h->mem_size;
+	/* The sboot path leaves Video zero (fbcon_probe reads the ADT), but a UEFI
+	 * verbose boot wants the firmware's framebuffer in boot_args as well. */
+	if (SCREEN.base != 0) {
+		int verbose = 0;
+		for (const char *c = h->cmdline; *c; c++) {
+			verbose |= starts_with(c, "-v") && (c[2] == ' ' || c[2] == 0) &&
+			    (c == h->cmdline || c[-1] == ' ');
+		}
+		ba->video.v_baseAddr = SCREEN.base;
+		ba->video.v_display = (verbose || splash_on) ? 0 : 1;
+		ba->video.v_rowBytes = SCREEN.stride;
+		ba->video.v_width = SCREEN.width;
+		ba->video.v_height = SCREEN.height;
+		ba->video.v_depth = 32;
+	}
 	flush_dcache(adt_pa, ba_pa + 0x1000);
 	uint64_t entry_pa = h->phys_base + (h->entry_va - h->virt_base);
 	print("sweetxnu: adt %x, boot_args %x, entry %x\n", adt_pa, ba_pa, entry_pa);
@@ -1653,10 +1676,57 @@ run_sweetxnu(const uint8_t *sx, uint32_t sx_size)
 	__asm__ volatile ("mrs %0, cpacr_el1" : "=r" (cpacr));
 	print("sweetxnu: jumping to %x\n", entry_pa);
 	flush_log();
-	/* the sboot hand-off (xnu_boot.S) */
+	/* the sboot hand-off (xnu_boot.S), including star_dcache_all(1): UEFI's VA->PA
+	 * mappings vanish here, so a by-set/way clean+invalidate is the only way to be
+	 * sure no dirty or stale line is aliased under the kernel's KVA at entry. */
 	__asm__ volatile (
+	    "mov x19, %0\n"
+	    "mov x20, %1\n"
+	    "mov x21, %2\n"
 	    "msr daifset, #0xf\n"
 	    "msr tpidrro_el0, xzr\n"
+	    "mrs x14, clidr_el1\n"
+	    "and w3, w14, #0x07000000\n"
+	    "lsr w3, w3, #23\n"
+	    "cbz w3, 2f\n"
+	    "mov w10, #0\n"
+	    "1:\n"
+	    "add w2, w10, w10, lsr #1\n"
+	    "lsr w1, w14, w2\n"
+	    "and w1, w1, #7\n"
+	    "cmp w1, #2\n"
+	    "b.lt 4f\n"
+	    "msr csselr_el1, x10\n"
+	    "isb\n"
+	    "mrs x1, ccsidr_el1\n"
+	    "and w2, w1, #7\n"
+	    "add w2, w2, #4\n"
+	    "mov w4, #0x3ff\n"
+	    "and w4, w4, w1, lsr #3\n"
+	    "clz w5, w4\n"
+	    "mov w7, #0x7fff\n"
+	    "and w7, w7, w1, lsr #13\n"
+	    "3:\n"
+	    "mov w9, w4\n"
+	    "5:\n"
+	    "lsl w6, w9, w5\n"
+	    "orr x11, x10, x6\n"
+	    "lsl w6, w7, w2\n"
+	    "orr x11, x11, x6\n"
+	    "dc cisw, x11\n"
+	    "subs w9, w9, #1\n"
+	    "b.ge 5b\n"
+	    "subs w7, w7, #1\n"
+	    "b.ge 3b\n"
+	    "4:\n"
+	    "add w10, w10, #2\n"
+	    "cmp w3, w10\n"
+	    "b.gt 1b\n"
+	    "2:\n"
+	    "mov x10, #0\n"
+	    "msr csselr_el1, x10\n"
+	    "dsb sy\n"
+	    "isb\n"
 	    "mrs x14, sctlr_el1\n"
 	    "bic x14, x14, #0x1\n"    /* M: MMU off */
 	    "bic x14, x14, #0x4\n"    /* C: data cache off */
@@ -1670,11 +1740,13 @@ run_sweetxnu(const uint8_t *sx, uint32_t sx_size)
 	    "mov x1, xzr\n"
 	    "mov x2, xzr\n"
 	    "mov x3, xzr\n"
-	    "msr cpacr_el1, %1\n"
+	    "msr cpacr_el1, x20\n"
 	    "isb\n"
-	    "mov x0, %0\n"
-	    "br %2\n"
-	    : : "r" (ba_pa), "r" (cpacr), "r" (entry_pa) : "x0", "x1", "x2", "x3", "x14", "memory");
+	    "mov x0, x19\n"
+	    "br x21\n"
+	    : : "r" (ba_pa), "r" (cpacr), "r" (entry_pa)
+	    : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11", "x14",
+	      "x19", "x20", "x21", "memory");
 	__builtin_unreachable();
 }
 
