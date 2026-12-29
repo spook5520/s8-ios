@@ -255,11 +255,10 @@ diag_start(void)
 	if (diag_on) {
 		return;
 	}
-	/* A firmware whose page tables do not cover DIAG_BASE must not fault here before
-	 * install_exception_hook() has even run (silent hang at the first print). */
-	if (!pa_translates(DIAG_BASE)) {
-		return;
-	}
+	/* diag_base_mapped is reported in the diag-map line below.  Returning here on a
+	 * failed AT probe used to leave the previous run's record in pstore, making a
+	 * new boot indistinguishable from no boot at all; dreamlte has written this
+	 * address successfully since the first diagnostic build, so always emit a line. */
 	diag_flush_all();          /* drop stale lines of an earlier run from the caches */
 	h0[0] = 0x43474244u; h0[1] = 0; h0[2] = 0;
 	h1[0] = 0x43474244u; h1[1] = 0; h1[2] = 0;
@@ -274,7 +273,9 @@ diag_start(void)
 	/* Query the firmware's page-table reach with AT (no memory access) so a missing
 	 * marker line can never again be mistaken for "kernel never entered". */
 	{
+		static const char sv[] = "diag-ver: v7-at-noguard\n";
 		static const char s0[] = "diag-map: 92000000=";
+		for (const char *p = sv; *p; p++) diag_put_char(*p);
 		static const char s1[] = " 92000fe0=";
 		static const char s2[] = " 92003f40=";
 		static const char s3[] = " 91fff100=";
