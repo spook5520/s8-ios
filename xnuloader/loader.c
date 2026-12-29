@@ -267,32 +267,53 @@ diag_start(void)
 		d0[diag_len] = (uint8_t)hdr[i];
 		diag_len++;
 	}
+	h0[2] = diag_len;
+	diag_on = 1;
+	diag_flush_all();
+	/* Query the firmware's page-table reach with AT (no memory access) so a missing
+	 * marker line can never again be mistaken for "kernel never entered". */
+	{
+		static const char s0[] = "diag-map: 92000000=";
+		static const char s1[] = " 92000fe0=";
+		static const char s2[] = " 92003f40=";
+		static const char s3[] = " 91fff100=";
+		for (const char *p = s0; *p; p++) diag_put_char(*p);
+		diag_put_char('0' + (char)pa_translates(DIAG_BASE));
+		for (const char *p = s1; *p; p++) diag_put_char(*p);
+		diag_put_char('0' + (char)pa_translates(0x92000FE0ULL));
+		for (const char *p = s2; *p; p++) diag_put_char(*p);
+		diag_put_char('0' + (char)pa_translates(0x92003F40ULL));
+		for (const char *p = s3; *p; p++) diag_put_char(*p);
+		diag_put_char('0' + (char)pa_translates(0x91FFF100ULL));
+		diag_put_char('\n');
+	}
 	/* xnu-12377's start_first_cpu writes "XNUELTE1" (0x3145544c45554e58) to
 	 * A5XELTE_MARKER_PA on its very first instructions, before VBAR, stacks or MMU.
-	 * dreamlte's firmware maps only the first 4 KiB page at DIAG_BASE (0x92000000):
-	 * neither 0x91fff100 nor 0x92003F40 translates.  tools/ios27/patch-entry-marker.py
-	 * redirects the kernel's marker to 0x92000FE0 in that mapped page, past DIAG_MAX,
-	 * so it survives into the next loader run.  Report and clear it to separate
-	 * "never entered" from "entered and died inside the kernel". */
+	 * tools/ios27/patch-entry-marker.py redirects that stamp to 0x92000FE0,
+	 * past DIAG_MAX (0x0fa0) so the loader log cannot overwrite it.  Report and
+	 * clear it to separate "never entered" from "entered and died inside XNU". */
 	if (pa_translates(0x92000FE0ULL)) {
 		volatile uint8_t *mk = (volatile uint8_t *)(uintptr_t)0x92000FE0ULL;
 		static const char pfx[] = "prev entry marker 92000fe0: ";
 		static const char hex[] = "0123456789abcdef";
 		for (unsigned i = 0; i < sizeof(pfx) - 1; i++) {
-			d0[diag_len++] = (uint8_t)pfx[i];
+			diag_put_char(pfx[i]);
 		}
 		for (unsigned i = 0; i < 8; i++) {
 			uint8_t b = mk[7 - i];
-			d0[diag_len++] = (uint8_t)hex[b >> 4];
-			d0[diag_len++] = (uint8_t)hex[b & 15];
+			diag_put_char(hex[b >> 4]);
+			diag_put_char(hex[b & 15]);
 		}
-		d0[diag_len++] = '\n';
+		diag_put_char('\n');
 		for (unsigned i = 0; i < 8; i++) {
 			mk[i] = 0;
 		}
+	} else {
+		static const char unmapped[] = "prev entry marker 92000fe0: UNMAPPED\n";
+		for (unsigned i = 0; i < sizeof(unmapped) - 1; i++) {
+			diag_put_char(unmapped[i]);
+		}
 	}
-	h0[2] = diag_len;
-	diag_on = 1;
 	diag_flush_all();
 }
 
