@@ -37,8 +37,8 @@ defaults:
 
 jobs:
   root:
-    name: iOS 27 ARMv8.0 HFSX root (macos-15-arm64)
-    runs-on: macos-15-arm64
+    name: iOS 27 ARMv8.0 HFSX root (macos-26-arm64)
+    runs-on: macos-26-arm64
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
