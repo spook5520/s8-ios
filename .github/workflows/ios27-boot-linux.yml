@@ -41,6 +41,7 @@ jobs:
     timeout-minutes: 60
     env:
       FORK_COMMIT: '2a41aed742c45c82178c116e86ff37c5712c1c37'  # Scion-Project/xnu, scion/xnu-12377
+      SPLASH_COMMIT: '745c2ea772bd141635b2f97fcaf26b14f425b140'  # scion_splash.h lives in the 16.5 fork (loader-side drawing)
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -109,7 +110,7 @@ jobs:
           bash xnuloader/mkidentity.sh --placeholder
           mkdir -p _splash
           curl -fsSL --retry 3 -o _splash/scion_splash.h \
-            "https://raw.githubusercontent.com/Scion-Project/xnu/$FORK_COMMIT/osfmk/console/scion_splash.h"
+            "https://raw.githubusercontent.com/Scion-Project/xnu/$SPLASH_COMMIT/osfmk/console/scion_splash.h"
           test -s _splash/scion_splash.h
           SCION_SPLASH_DIR="$PWD/_splash" bash xnuloader/build.sh
           ls -l xnuloader/loader.efi
