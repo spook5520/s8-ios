@@ -1,0 +1,143 @@
+# iOS 27 boot image for the Galaxy S8 (dreamlte, SM-G950N): packs the xnu-12377 (Scion) kernel with
+# the dreamlte ADT into a SWEETXNU payload (tools/ios27/herolte/mkpayload.py), builds the UEFI
+# loader with sweetxnu support (xnuloader/loader.c run_sweetxnu, the sboot hand-off contract) and
+# wraps BootShim + SILICIUM_UEFI.fd + payload into the Samsung v0 boot image (mkxnuimg.py) for BOOT
+# (sda7). Nothing of Apple's is committed: the kernel artifact comes from the xnu27-linux workflow,
+# the UEFI pieces from a build-s8ios run, both fetched with the workflow's own token.
+name: ios27-boot-linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run:
+        description: 'xnu27-linux run id whose hakios-kernel artifact to use'
+        default: '52394794037'
+      uefi_run:
+        description: 'build-s8ios run id whose uefi artifact to use'
+        default: '52363423019'
+      sweetreboot:
+        description: 'sweetreboot seconds: auto-reboot into TWRP after N s (0 = keep the file value)'
+        default: '240'
+  push:
+    branches: [smp-abox]
+    paths:
+      - '.github/workflows/ios27-boot-linux.yml'
+      - 'xnuloader/**'
+      - 'tools/ios27/herolte/**'
+      - 'tools/ios27/adt-reseed.py'
+
+concurrency:
+  group: ios27-boot-linux
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  boot:
+    name: iOS 27 dreamlte SWEETXNU boot image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FORK_COMMIT: '2a41aed742c45c82178c116e86ff37c5712c1c37'  # Scion-Project/xnu, scion/xnu-12377
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang lld llvm zip unzip
+          clang --version | head -1
+          lld-link --version | head -1
+
+      - name: Download the iOS 27 kernel (hakios-kernel of xnu27-linux)
+        run: |
+          set -euo pipefail
+          RUN=${{ inputs.kernel_run || '52394794037' }}
+          ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts" --jq '.artifacts[] | select(.name=="hakios-kernel") | .id')
+          test -n "$ID"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID/zip" > kernel.zip
+          unzip -o kernel.zip -d kernel-art
+          echo "$(cut -d' ' -f1 kernel-art/hakios-kernel.sha256)  hakios-kernel" | (cd kernel-art && sha256sum -c)
+          ls -l kernel-art
+
+      - name: Download the UEFI pieces (BootShim + SILICIUM_UEFI.fd of build-s8ios)
+        run: |
+          set -euo pipefail
+          RUN=${{ inputs.uefi_run || '52363423019' }}
+          ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts" --jq '.artifacts[] | select(.name=="uefi") | .id')
+          test -n "$ID"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID/zip" > uefi.zip
+          unzip -o uefi.zip -d uefi-art
+          test "$(stat -c %s uefi-art/SILICIUM_UEFI.fd)" -eq 2097152
+          test "$(stat -c %s uefi-art/BootShim.bin)" -gt 64
+          ls -l uefi-art
+
+      - name: Reseed the dreamlte ADT (xnu-12377 wants a 256-byte random-seed)
+        run: |
+          set -euo pipefail
+          cp tools/ios27/dreamlte.adt adt27.adt
+          python3 tools/ios27/adt-reseed.py adt27.adt 256
+
+      - name: Pack the SWEETXNU payload (kernel + ADT + command line)
+        run: |
+          set -euo pipefail
+          SR=${{ inputs.sweetreboot || '240' }}
+          if [ "$SR" != "0" ]; then
+            CMDLINE="loader_platform=dreamlte sweetdef=0 $(sed "s/sweetreboot=[0-9]*/sweetreboot=$SR/" tools/ios27/cmdline/dreamlte-ios27.txt)"
+          else
+            CMDLINE="loader_platform=dreamlte sweetdef=0 $(cat tools/ios27/cmdline/dreamlte-ios27.txt)"
+          fi
+          echo "cmdline: ${#CMDLINE} chars"
+          test "${#CMDLINE}" -lt 608
+          printf '%s\n' "$CMDLINE" > cmdline.txt
+          python3 tools/ios27/herolte/mkpayload.py kernel-art/hakios-kernel adt27.adt xnu-ios27-dreamlte.xnu --cmdline "$CMDLINE"
+          ls -l xnu-ios27-dreamlte.xnu
+
+      - name: Build the loader (with sweetxnu support)
+        run: |
+          set -euo pipefail
+          bash xnuloader/mkidentity.sh --placeholder
+          mkdir -p _splash
+          curl -fsSL --retry 3 -o _splash/scion_splash.h \
+            "https://raw.githubusercontent.com/Scion-Project/xnu/$FORK_COMMIT/osfmk/console/scion_splash.h"
+          test -s _splash/scion_splash.h
+          SCION_SPLASH_DIR="$PWD/_splash" bash xnuloader/build.sh
+          ls -l xnuloader/loader.efi
+
+      - name: Pack the XNUP payload (loader + SWEETXNU + command line)
+        run: |
+          set -euo pipefail
+          CMDLINE=$(cat cmdline.txt)
+          python3 xnuloader/mkpayload.py -o payload.bin \
+            loader.efi=xnuloader/loader.efi sweetxnu=xnu-ios27-dreamlte.xnu \
+            --cmdline "$CMDLINE"
+
+      - name: Lay out the prebuilt pieces and pack the Samsung v0 boot image
+        run: |
+          set -euo pipefail
+          mkdir -p devices/dreamlte/prebuilt
+          cp uefi-art/SILICIUM_UEFI.fd devices/dreamlte/prebuilt/SILICIUM_UEFI.fd
+          cp uefi-art/BootShim.bin devices/dreamlte/prebuilt/BootShim.bin
+          cp uefi-art/mkbootimg.py devices/dreamlte/prebuilt/mkbootimg.py
+          cp uefi-art/ramdisk devices/dreamlte/prebuilt/ramdisk
+          UEFI_TARGET=dreamlte python3 mkxnuimg.py -p payload.bin -o xnu-ios27-dreamlte-boot.img
+          size=$(stat -c %s xnu-ios27-dreamlte-boot.img)
+          echo "boot image size: $size bytes"
+          test "$size" -le 41943040 || { echo "larger than the 41,943,040-byte BOOT partition (sda7)"; exit 1; }
+          sha256sum xnu-ios27-dreamlte-boot.img | tee xnu-ios27-dreamlte-boot.img.sha256
+          { echo "== cmdline"; cat cmdline.txt; echo "== pieces"; ls -l payload.bin xnu-ios27-dreamlte-boot.img; } > build-info.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios27-boot
+          path: |
+            xnu-ios27-dreamlte-boot.img
+            xnu-ios27-dreamlte-boot.img.sha256
+            payload.bin
+            build-info.txt
+            cmdline.txt
+          compression-level: 1
+          if-no-files-found: error

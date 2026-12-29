@@ -1024,6 +1024,8 @@ struct payload_info {
 	uint32_t kernel_size;           /* the kernel entry's size: what its Mach-O header may point into */
 	const uint8_t *ramdisk;
 	uint32_t ramdisk_size;
+	const uint8_t *sweetxnu;        /* a SWEETXNU payload entry: the STARLTE xnu hand-off (run_sweetxnu) */
+	uint32_t sweetxnu_size;
 	const char *cmdline;
 	uint64_t checkpoint;
 	uint64_t forced_base;
@@ -1093,6 +1095,9 @@ parse_payload(struct payload_info *pi, int verbose)
 		if (str_eq(e->name, "ramdisk")) {
 			pi->ramdisk = p + sizeof(*e);             /* becomes /dev/md0, the root device */
 			pi->ramdisk_size = e->size;
+		} else if (str_eq(e->name, "sweetxnu")) {
+			pi->sweetxnu = p + sizeof(*e);            /* STARLTE xnu with its own ADT and RAM window */
+			pi->sweetxnu_size = e->size;
 		} else if (str_eq(e->name, "kernel")) {
 			pi->kernel = p + sizeof(*e);
 			pi->kernel_size = e->size;
@@ -1453,6 +1458,227 @@ extra_ram_claim(void)
 }
 
 /*
+ * SWEETXNU: the STARLTE xnu payload (tools/ios27/herolte/mkpayload.py).
+ *
+ * A payload entry that carries an xnu kernel built for the sboot hand-off contract
+ * (xnuloader/sboot/xnu_boot.c xnu_enter, xnu_boot.S handoff): flat segments, the board's own ADT
+ * (its dram-base/dram-size is the kernel's RAM window) and a command line. The loader copies the
+ * pieces into that window, puts a boot_args page behind the ADT and jumps with x0 = boot_args, MMU
+ * and caches off, x1..x3 zero, tpidrro_el0 zeroed (edk2 PeilessSec reads it stale otherwise) and
+ * CPACR_EL1 as the loader got it. The kernel never comes back to the loader: the jump is one-way.
+ */
+struct sweetxnu_hdr {
+	uint8_t magic[8];
+	uint32_t version;
+	uint32_t nsegs;
+	uint64_t virt_base, entry_va, adt_off, adt_size, kernel_end, phys_base, mem_size;
+	char cmdline[608];
+};
+
+struct sweetxnu_seg { uint64_t vmaddr, vmsize, file_off, file_size; };
+
+_Static_assert(__builtin_offsetof(struct sweetxnu_hdr, cmdline) == 0x48, "sweetxnu cmdline offset");
+_Static_assert(sizeof(struct sweetxnu_hdr) == 0x2a8, "sweetxnu header size");
+_Static_assert(sizeof(struct sweetxnu_seg) == 32, "sweetxnu segment size");
+
+static void
+run_sweetxnu(const uint8_t *sx, uint32_t sx_size)
+{
+	static uint8_t map_buf[65536];
+	uint64_t map_size = sizeof(map_buf), map_key, desc_size;
+	uint32_t desc_ver;
+
+	if (sx_size < sizeof(struct sweetxnu_hdr)) {
+		print("sweetxnu: entry too small\n");
+		return;
+	}
+	const struct sweetxnu_hdr *h = (const struct sweetxnu_hdr *)sx;
+	if (__builtin_memcmp(h->magic, "SWEETXNU", 8) != 0 || h->version != 1 || h->nsegs == 0 || h->nsegs > 32) {
+		print("sweetxnu: bad header (version %x, segs %x)\n", (uint64_t)h->version, (uint64_t)h->nsegs);
+		return;
+	}
+	/* the ADT must lie inside the payload, behind the segment table */
+	uint64_t tbl_end = 0x2a8 + sizeof(struct sweetxnu_seg) * h->nsegs;
+	if (h->adt_size == 0 || h->adt_off < tbl_end || h->adt_off > sx_size || h->adt_size > sx_size - h->adt_off) {
+		print("sweetxnu: the ADT is outside the payload\n");
+		return;
+	}
+	/* the RAM window is the ADT's dram-base/dram-size, carried in the header: sane, and within this loader's cap */
+	if (h->virt_base == 0 || (h->phys_base & 0xFFF) != 0 || (h->mem_size & 0xFFF) != 0 || h->mem_size == 0 ||
+	    h->mem_size > MAX_MEM_SIZE || h->kernel_end <= h->virt_base || h->entry_va < h->virt_base ||
+	    h->entry_va - h->virt_base >= h->kernel_end - h->virt_base) {
+		print("sweetxnu: bad RAM window or entry (phys %x mem %x entry %x)\n", h->phys_base, h->mem_size,
+		    h->entry_va);
+		return;
+	}
+	const struct sweetxnu_seg *segs = (const struct sweetxnu_seg *)(sx + 0x2a8);
+	uint64_t hi_end = 0;
+	for (uint32_t i = 0; i < h->nsegs; i++) {
+		const struct sweetxnu_seg *s = &segs[i];
+		if (s->vmsize == 0) {
+			continue;
+		}
+		if (s->file_off < tbl_end || s->file_off > sx_size || s->file_size > sx_size - s->file_off ||
+		    s->file_size > s->vmsize || s->vmsize > h->mem_size || s->vmaddr < h->virt_base ||
+		    s->vmaddr - h->virt_base > h->mem_size - s->vmsize) {
+			print("sweetxnu: segment %d does not fit in the payload or the window\n", (uint64_t)i);
+			return;
+		}
+		if (s->vmaddr + s->vmsize > hi_end) {
+			hi_end = s->vmaddr + s->vmsize;
+		}
+	}
+	if (hi_end == 0 || h->kernel_end < hi_end) {
+		print("sweetxnu: kernel_end %x is below the segments' end %x\n", h->kernel_end, hi_end);
+		return;
+	}
+	/* the window must not cover the payload's home or the platform's keep-outs */
+	const uint64_t avoid[2][2] = {
+		{ PAYLOAD_BASE, PAYLOAD_BASE + PAYLOAD_MAX_SIZE }, { payload_base, payload_base + PAYLOAD_MAX_SIZE },
+	};
+	for (int k = 0; k < 2; k++) {
+		if (avoid[k][0] < h->phys_base + h->mem_size && avoid[k][1] > h->phys_base) {
+			print("sweetxnu: the window would cover the payload at %x\n", avoid[k][0]);
+			return;
+		}
+	}
+	for (int k = 0; k < 2; k++) {
+		uint64_t ko = PLAT->keep_out[k].base, ke = ko + PLAT->keep_out[k].size;
+
+		if (ke > ko && ko < h->phys_base + h->mem_size && ke > h->phys_base) {
+			print("sweetxnu: the window would cover %x..%x (%s): refused\n", ko, ke - 1, PLAT->keep_out[k].what);
+			return;
+		}
+	}
+	/* the whole window must be RAM the firmware reports free */
+	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {
+		print("sweetxnu: GetMemoryMap failed\n");
+		return;
+	}
+	uint64_t rng[64][2];
+	int nr = 0;
+	for (uint64_t off = 0; off < map_size; off += desc_size) {
+		efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
+		if (d->type == EfiConventionalMemory && nr < 64) {
+			rng[nr][0] = d->phys_start;
+			rng[nr][1] = d->phys_start + (d->pages << 12);
+			nr++;
+		}
+	}
+	for (uint64_t a = h->phys_base; a < h->phys_base + h->mem_size; ) {
+		int in = 0;
+		for (int i = 0; i < nr; i++) {
+			if (rng[i][0] <= a && a < rng[i][1]) {
+				a = rng[i][1] < h->phys_base + h->mem_size ? rng[i][1] : h->phys_base + h->mem_size;
+				in = 1;
+				break;
+			}
+		}
+		if (!in) {
+			print("sweetxnu: the window is not free RAM at %x\n", a);
+			return;
+		}
+	}
+	/* the loader walks physical addresses directly (as extra_ram_claim does): the window must be mapped */
+	for (uint64_t p = h->phys_base; p < h->phys_base + h->mem_size; p += 0x1000) {
+		if (!pa_translates(p)) {
+			print("sweetxnu: %x is not mapped: cannot copy\n", p);
+			return;
+		}
+	}
+	uint64_t at = h->phys_base;
+	efi_status s = BS->allocate_pages(AllocateAddress, EfiLoaderData, h->mem_size >> 12, &at);
+	if (EFI_ERROR(s)) {
+		print("sweetxnu: the window could not be claimed (status %x)\n", (uint64_t)s);
+		return;
+	}
+	print("sweetxnu: window %x size %x claimed, %d segs\n", h->phys_base, h->mem_size, (uint64_t)h->nsegs);
+	for (uint32_t i = 0; i < h->nsegs; i++) {
+		const struct sweetxnu_seg *sg = &segs[i];
+		if (sg->vmsize == 0) {
+			continue;
+		}
+		uint64_t dst = h->phys_base + (sg->vmaddr - h->virt_base);
+		memcpy((void *)dst, sx + sg->file_off, sg->file_size);
+		memset((void *)(dst + sg->file_size), 0, sg->vmsize - sg->file_size);
+		flush_dcache(dst, dst + sg->vmsize);
+	}
+	/* the ADT right behind the kernel, the boot_args page behind it (xnu_enter's placement) */
+	uint64_t adt_pa = h->phys_base + (h->kernel_end - h->virt_base);
+	uint64_t ba_pa = (adt_pa + h->adt_size + 0xFFFULL) & ~0xFFFULL;
+	if (ba_pa + 0x1000 > h->phys_base + h->mem_size) {
+		print("sweetxnu: no room for the boot args\n");
+		return;
+	}
+	memcpy((void *)adt_pa, sx + h->adt_off, h->adt_size);
+	memset((void *)ba_pa, 0, 0x1000);
+	volatile struct boot_args *ba = (volatile struct boot_args *)ba_pa;
+	ba->revision = 2;
+	ba->version = 2;
+	ba->virtBase = h->virt_base;
+	ba->physBase = h->phys_base;
+	ba->memSize = h->mem_size;
+	ba->topOfKernelData = ba_pa + 0x1000;
+	ba->deviceTreeP = h->virt_base + (adt_pa - h->phys_base);
+	ba->deviceTreeLength = (uint32_t)h->adt_size;
+	for (unsigned i = 0; i < BOOT_LINE_LENGTH - 1 && h->cmdline[i] != 0; i++) {
+		ba->commandLine[i] = h->cmdline[i];
+	}
+	ba->memSizeActual = h->mem_size;
+	flush_dcache(adt_pa, ba_pa + 0x1000);
+	uint64_t entry_pa = h->phys_base + (h->entry_va - h->virt_base);
+	print("sweetxnu: adt %x, boot_args %x, entry %x\n", adt_pa, ba_pa, entry_pa);
+	print("cmdline: %s\n", ba->commandLine);
+	flush_log();
+	splash_step(250);
+	screen_quiet_before_run = screen_quiet;
+	screen_quiet = 1;               /* the screen is the kernel's now; the log still takes every line */
+	/* Everything the loader owns is written back before the MMU goes off: dirty cache lines do not survive. */
+	map_size = sizeof(map_buf);
+	if (!EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {
+		for (uint64_t off = 0; off < map_size; off += desc_size) {
+			efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
+			if (d->phys_start >= h->phys_base && d->phys_start < h->phys_base + h->mem_size) {
+				continue;               /* the window's copies were written back above */
+			}
+			if ((d->type >= 1 && d->type <= 6) || d->type == 9 || d->type == 10) {
+				clean_dcache_mapped(d->phys_start, d->phys_start + (d->pages << 12));
+			}
+		}
+	}
+	uint64_t sp = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+	clean_dcache_mapped(sp - 0x2000, sp + 0x2000);
+	exynos_wdt_pause("sweetxnu jumps to the kernel, and nothing would feed the loader's watchdog");
+	uint64_t cpacr;
+	__asm__ volatile ("mrs %0, cpacr_el1" : "=r" (cpacr));
+	print("sweetxnu: jumping to %x\n", entry_pa);
+	flush_log();
+	/* the sboot hand-off (xnu_boot.S) */
+	__asm__ volatile (
+	    "msr daifset, #0xf\n"
+	    "msr tpidrro_el0, xzr\n"
+	    "mrs x14, sctlr_el1\n"
+	    "bic x14, x14, #0x1\n"    /* M: MMU off */
+	    "bic x14, x14, #0x4\n"    /* C: data cache off */
+	    "bic x14, x14, #0x1000\n" /* I: instruction cache off */
+	    "msr sctlr_el1, x14\n"
+	    "isb\n"
+	    "ic iallu\n"
+	    "tlbi vmalle1\n"
+	    "dsb sy\n"
+	    "isb\n"
+	    "mov x1, xzr\n"
+	    "mov x2, xzr\n"
+	    "mov x3, xzr\n"
+	    "msr cpacr_el1, %1\n"
+	    "isb\n"
+	    "mov x0, %0\n"
+	    "br %2\n"
+	    : : "r" (ba_pa), "r" (cpacr), "r" (entry_pa) : "x0", "x1", "x2", "x3", "x14", "memory");
+	__builtin_unreachable();
+}
+
+/*
  * Load and run the kernel from the payload. Returns when the kernel comes
  * back (panic, checkpoint, early exception); the combined log is staged and
  * written to the log partition. Returns 0 if the kernel could not be started.
@@ -1469,7 +1695,15 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 
 	last_klog = NULL;               /* (the last run's kernel log is in memory this run reuses) */
 	last_klog_len = 0;
-	if (!parse_payload(&pi, 1) || pi.kernel == NULL) {
+	if (!parse_payload(&pi, 1)) {
+		print("no payload\n");
+		return 0;
+	}
+	if (pi.sweetxnu != NULL) {
+		run_sweetxnu(pi.sweetxnu, pi.sweetxnu_size);   /* never returns */
+		return 0;
+	}
+	if (pi.kernel == NULL) {
 		print("no kernel in payload\n");
 		return 0;
 	}
