@@ -267,6 +267,24 @@ diag_start(void)
 		d0[diag_len] = (uint8_t)hdr[i];
 		diag_len++;
 	}
+	/* xnu-12377's start_first_cpu writes "XNUELTE1" (0x3145544c45554e58) to
+	 * 0x91fff100 on its very first instructions, before VBAR, stacks or MMU.
+	 * Report what the previous run left there: this separates "never entered"
+	 * from "entered and died inside the kernel" without a kernel-side logger. */
+	if (pa_translates(0x91fff100ULL)) {
+		volatile const uint8_t *mk = (volatile const uint8_t *)(uintptr_t)0x91fff100ULL;
+		static const char pfx[] = "prev entry marker 91fff100: ";
+		static const char hex[] = "0123456789abcdef";
+		for (unsigned i = 0; i < sizeof(pfx) - 1; i++) {
+			d0[diag_len++] = (uint8_t)pfx[i];
+		}
+		for (unsigned i = 0; i < 8; i++) {
+			uint8_t b = mk[7 - i];
+			d0[diag_len++] = (uint8_t)hex[b >> 4];
+			d0[diag_len++] = (uint8_t)hex[b & 15];
+		}
+		d0[diag_len++] = '\n';
+	}
 	h0[2] = diag_len;
 	diag_on = 1;
 	diag_flush_all();
@@ -1672,6 +1690,22 @@ run_sweetxnu(const uint8_t *sx, uint32_t sx_size)
 	uint64_t sp = (uint64_t)(uintptr_t)__builtin_frame_address(0);
 	clean_dcache_mapped(sp - 0x2000, sp + 0x2000);
 	exynos_wdt_pause("sweetxnu jumps to the kernel, and nothing would feed the loader's watchdog");
+	/* Diagnostic option: diag_wdt=<seconds> re-arms the Exynos watchdog before the
+	 * jump, so a hung kernel resets via INFORM3 into TWRP on its own. Absent from
+	 * the normal command line, so a healthy boot is never cut short. */
+	for (const char *c = h->cmdline; *c; c++) {
+		if (starts_with(c, "diag_wdt=") && (c == h->cmdline || c[-1] == ' ') && c[9] >= '1' && c[9] <= '9') {
+			uint64_t secs = 0;
+			for (c += 9; *c >= '0' && *c <= '9'; c++) {
+				secs = secs * 10 + (uint64_t)(*c - '0');
+			}
+			if (secs >= 5 && secs <= 600) {
+				wdt_set_ms(secs * 1000);
+				print("diag_wdt: kernel watchdog armed for %d s\n", secs);
+			}
+			break;
+		}
+	}
 	uint64_t cpacr;
 	__asm__ volatile ("mrs %0, cpacr_el1" : "=r" (cpacr));
 	print("sweetxnu: jumping to %x\n", entry_pa);
