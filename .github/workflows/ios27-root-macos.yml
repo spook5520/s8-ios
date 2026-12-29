@@ -69,6 +69,13 @@ jobs:
             sudo rm -rf "$XCODE_ACTIVE/Platforms/$p"
           done
           # Heavy non-macOS SDKs / toolchains / caches
+          # Simulator runtimes are mounted read-only DMGs.  rm -rf descends into
+          # them and fails on every file ("Read-only file system"), which takes
+          # forever on the macOS runner image.  Detach the volumes first.
+          for vol in /Library/Developer/CoreSimulator/Volumes/*; do
+            [ -e "$vol" ] || continue
+            hdiutil detach "$vol" -force -quiet || diskutil unmount force "$vol" || true
+          done
           sudo rm -rf /usr/local/lib/android /opt/android-sdk /Users/runner/Library/Android \
             "$HOME/.gradle" "$HOME/.dotnet" "$HOME/.rustup" "$HOME/.cargo" "$HOME/.ghcup" \
             /usr/local/share/dotnet /opt/homebrew "$HOME/codeql" /Library/Developer/CoreSimulator/Volumes \
