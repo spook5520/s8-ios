@@ -1,1 +1,1 @@
-debug=0xc serial=3 cpus=4 rd=ufsroot0 ufsroot=USERDATA ufsrw=1 rootrw=1 cs_enforcement_disable=1 cs_integrity_skip=1 launchd_unsecure_cache=1 wdt=-1 -wdt_no_pmu sweetacl=1 sweetfb_native=1 sweetfb_scale=1 sweetfb_gpu=1 vm_compression_limit=196608 usb_gadget=5 sweetreboot=86400 -v
+debug=0xc serial=3 cpus=4 rd=ufsroot0 ufsroot=USERDATA ufsrw=1 rootrw=1 cs_enforcement_disable=1 cs_integrity_skip=1 launchd_unsecure_cache=1 wdt=-1 -wdt_no_pmu sweetacl=1 sweetfb_native=1 sweetfb_scale=1 sweetfb_gpu=1 vm_compression_limit=196608 usb_gadget=5 sweetreboot=86400 -v diag_wdt=120

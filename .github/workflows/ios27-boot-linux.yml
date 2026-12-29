@@ -24,6 +24,8 @@ on:
       - '.github/workflows/ios27-boot-linux.yml'
       - 'xnuloader/**'
       - 'tools/ios27/herolte/**'
+      - 'tools/ios27/cmdline/**'
+      - 'tools/ios27/patch-entry-marker.py'
       - 'tools/ios27/adt-reseed.py'
 
 concurrency:
@@ -67,6 +69,12 @@ jobs:
           set -euo pipefail
           echo "$(cut -d' ' -f1 kernel-art/hakios-kernel.sha256)  hakios-kernel" | (cd kernel-art && sha256sum -c)
           ls -l kernel-art
+
+      - name: Redirect the XNU entry marker into the mapped ramoops page
+        run: |
+          set -euo pipefail
+          python3 tools/ios27/patch-entry-marker.py kernel-art/hakios-kernel
+          echo "$(sha256sum kernel-art/hakios-kernel | cut -d' ' -f1)  hakios-kernel" > kernel-art/hakios-kernel.sha256
 
       - name: Download the UEFI pieces (BootShim + SILICIUM_UEFI.fd of build-s8ios)
         uses: actions/download-artifact@v4

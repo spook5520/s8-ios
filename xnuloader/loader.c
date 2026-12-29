@@ -268,12 +268,15 @@ diag_start(void)
 		diag_len++;
 	}
 	/* xnu-12377's start_first_cpu writes "XNUELTE1" (0x3145544c45554e58) to
-	 * 0x91fff100 on its very first instructions, before VBAR, stacks or MMU.
+	 * A5XELTE_MARKER_PA on its very first instructions, before VBAR, stacks or MMU.
+	 * dreamlte's firmware maps DIAG_BASE (0x92000000) but not the original
+	 * 0x91fff100, so tools/ios27/patch-entry-marker.py redirects the kernel's
+	 * marker to 0x92003F40: inside the mapped ramoops page, past DIAG_MAX.
 	 * Report what the previous run left there: this separates "never entered"
 	 * from "entered and died inside the kernel" without a kernel-side logger. */
-	if (pa_translates(0x91fff100ULL)) {
-		volatile const uint8_t *mk = (volatile const uint8_t *)(uintptr_t)0x91fff100ULL;
-		static const char pfx[] = "prev entry marker 91fff100: ";
+	if (pa_translates(0x92003F40ULL)) {
+		volatile const uint8_t *mk = (volatile const uint8_t *)(uintptr_t)0x92003F40ULL;
+		static const char pfx[] = "prev entry marker 92003f40: ";
 		static const char hex[] = "0123456789abcdef";
 		for (unsigned i = 0; i < sizeof(pfx) - 1; i++) {
 			d0[diag_len++] = (uint8_t)pfx[i];
