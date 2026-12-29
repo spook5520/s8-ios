@@ -98,9 +98,9 @@ def parse_zip64(url, total):
         zrec = fixed if rec_len <= len(fixed) else get_range(url, zoff, zoff + rec_len - 1)
         etot, csize, coff = struct.unpack_from("<QQQ", zrec, 32)
         log(f"ZIP64 EOCD: entries={etot} cd_size={csize} cd_off={coff}")
-    if not (0 < cd_size < 128 * 1024 * 1024) or not (0 < etot < 100000):
-        raise RuntimeError(f"implausible central directory size={cd_size} entries={etot}")
-    cd = get_range(url, coff, coff + cd_size - 1)
+    if not (0 < csize < 128 * 1024 * 1024) or not (0 < etot < 100000):
+        raise RuntimeError(f"implausible central directory size={csize} entries={etot}")
+    cd = get_range(url, coff, coff + csize - 1)
     entries = {}
     p = 0
     for _ in range(etot):
