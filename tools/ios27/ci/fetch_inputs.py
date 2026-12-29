@@ -170,7 +170,7 @@ def fetch_member(url, e, dst_part):
 
         t0 = time.time()
         with ThreadPoolExecutor(max_workers=16) as pool:
-            futs = {pool.submit(work, a, b): (a, b) for a, b in tasks}
+            futs = {pool.submit(work, a, b): (a, b) for _, a, b in tasks}
             for fut in as_completed(futs):
                 a, b = futs[fut]
                 data = fut.result()
