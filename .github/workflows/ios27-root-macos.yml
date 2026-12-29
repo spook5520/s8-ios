@@ -1,1 +1,231 @@
-@.github/workflows/ios27-root-macos.yml
+# SPDX-License-Identifier: MIT-0
+# Build the iOS 27 (24B156, n104ap) root HFSX for ARMv8.0 non-PAC / non-LSE Samsung Exynos
+# boards (dreamlte Exynos 8895, starlte Exynos 9810) on a GitHub-hosted macOS runner.
+#
+# - Apple images are fetched from Apple's CDN by HTTP Range out of the remote IPSW and
+#   decrypted with Apple's own FCS key service (tools/ios27/ci/apple_aea.py); nothing is
+#   committed to the repository and decrypted DMGs are never uploaded.
+# - Root is built with the repository's own s9/build-root.sh (fullroot + ARMv8.0 cache
+#   pipeline: a64e PAC removal, LSE -> LL/SC, PACGA/LDRA rewrite, full AOT ARMv8.0 rewrite),
+#   without the S9 vendor firmware, package manager, or Metal/compositor overlay.
+# - Output root-full.img is sparse-packed, compressed with zstd and encrypted with
+#   AES-256-GCM (key only in repo secret IOS27_ROOT_KEY, never logged) before upload so
+#   Apple user space is not publicly redistributed from this public repository.
+name: ios27-root-macos
+
+on:
+  workflow_dispatch:
+    inputs:
+      size_gb:
+        description: 'HFSX volume size in GiB'
+        default: '28'
+        required: false
+  push:
+    branches:
+      - smp-abox
+    paths:
+      - '.github/workflows/ios27-root-macos.yml'
+      - 'tools/ios27/ci/**'
+
+concurrency:
+  group: ios27-root-macos
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  root:
+    name: iOS 27 ARMv8.0 HFSX root (macos-15-arm64)
+    runs-on: macos-15-arm64
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space while keeping active Xcode and HFS tools
+        run: |
+          set -euo pipefail
+          df -h /
+          XCODE_ACTIVE=$(xcode-select -p)
+          XCODE_APP=$(echo "$XCODE_ACTIVE" | sed -E 's#(/Applications/Xcode[^/]*\.app)/.*#\1#')
+          echo "keeping Xcode: $XCODE_APP ($XCODE_ACTIVE)"
+          /usr/bin/python3 --version
+          /usr/bin/python3 -m venv /Users/runner/pyvenv
+          /Users/runner/pyvenv/bin/python -m pip install -q --upgrade pip
+          /Users/runner/pyvenv/bin/python -m pip install -q numpy cryptography zstandard
+          /Users/runner/pyvenv/bin/python -c 'import numpy, cryptography, zstandard; print("py deps ok")'
+
+          # Remove non-active Xcode versions
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            if [ "$app" != "$XCODE_APP" ]; then
+              echo "removing $app"
+              sudo rm -rf "$app"
+            fi
+          done
+          # Simulator platforms not needed to attach DMGs, fsck_hfs or compile oracle files
+          for p in WatchSimulator.platform AppleTVSimulator.platform XROS.platform XRSimulator.platform; do
+            sudo rm -rf "$XCODE_ACTIVE/Platforms/$p"
+          done
+          # Heavy non-macOS SDKs / toolchains / caches
+          sudo rm -rf /usr/local/lib/android /opt/android-sdk /Users/runner/Library/Android \
+            "$HOME/.gradle" "$HOME/.dotnet" "$HOME/.rustup" "$HOME/.cargo" "$HOME/.ghcup" \
+            /usr/local/share/dotnet /opt/homebrew "$HOME/codeql" /Library/Developer/CoreSimulator/Volumes \
+            /Library/Developer/CoreSimulator/Caches || true
+          # Keep Python in hostedtoolcache (in case a script invokes python3); drop other toolchains
+          if [ -d /opt/hostedtoolcache ]; then
+            for d in /opt/hostedtoolcache/*; do
+              base=$(basename "$d")
+              [ "$base" = "Python" ] || sudo rm -rf "$d"
+            done
+          fi
+          sudo mdutil -a -i off 2>/dev/null || true
+          df -h /
+          # Hard-verify the exact tools our pipeline invokes
+          xcrun --find clang
+          xcrun --find llvm-objdump
+          for t in hdiutil newfs_hfs fsck_hfs mkfile mount umount rsync shasum; do command -v "$t"; done
+          test -d "$(xcrun --sdk iphoneos --show-sdk-path)"
+
+      - name: Build liblzfse and smoke-test AEA LZFSE backend
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/lzfse/lzfse.git /tmp/lzfse-src
+          mkdir -p "$GITHUB_WORKSPACE/.ci-lib"
+          clang -O2 -dynamiclib -I/tmp/lzfse-src/src \
+            /tmp/lzfse-src/src/lzfse_decode.c \
+            /tmp/lzfse-src/src/lzfse_decode_base.c \
+            /tmp/lzfse-src/src/lzfse_encode.c \
+            /tmp/lzfse-src/src/lzfse_encode_base.c \
+            /tmp/lzfse-src/src/lzfse_fse.c \
+            /tmp/lzfse-src/src/lzvn_decode_base.c \
+            /tmp/lzfse-src/src/lzvn_encode_base.c \
+            -o "$GITHUB_WORKSPACE/.ci-lib/liblzfse.dylib"
+          export LIBLZFSE="$GITHUB_WORKSPACE/.ci-lib/liblzfse.dylib"
+          /Users/runner/pyvenv/bin/python - <<'PY'
+          import ctypes, os
+          sys_path_lib = os.environ['LIBLZFSE']
+          lib = ctypes.CDLL(sys_path_lib)
+          lib.lzfse_encode_scratch_size.restype = ctypes.c_size_t
+          lib.lzfse_encode_scratch_size.argtypes = []
+          lib.lzfse_encode_buffer.restype = ctypes.c_size_t
+          lib.lzfse_encode_buffer.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p]
+          src = b'Hello Apple AEA LZFSE segment! ' * 50000
+          cap = lib.lzfse_encode_scratch_size() + len(src) * 2
+          dst = ctypes.create_string_buffer(cap)
+          scr = ctypes.create_string_buffer(lib.lzfse_encode_scratch_size())
+          n = lib.lzfse_encode_buffer(dst, cap, src, len(src), scr)
+          assert n > 0
+          import sys
+          sys.path.insert(0, 'tools/ios27/ci')
+          import apple_aea
+          dec = apple_aea._Lzfse()
+          assert dec(dst.raw[:n], len(src)) == src
+          print('liblzfse dylib encode/decode roundtrip OK')
+          PY
+          echo "LIBLZFSE=$LIBLZFSE" >> "$GITHUB_ENV"
+          echo "PYBIN=/Users/runner/pyvenv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Fetch and decrypt iOS 27.2.1 (24B156) Apple images via HTTP Range
+        run: |
+          set -euo pipefail
+          df -h /
+          "$PYBIN" tools/ios27/ci/fetch_inputs.py "$GITHUB_WORKSPACE/inputs"
+          ls -lh "$GITHUB_WORKSPACE/inputs"
+          cat "$GITHUB_WORKSPACE/inputs/SOURCE.txt" | head -1
+          df -h /
+
+      - name: Prepare private root inputs (patches, oracle undef.txt, tuning, overlay manifest)
+        run: |
+          set -euo pipefail
+          SYSMNT=/tmp/sysmnt-ios27
+          mkdir -p "$SYSMNT"
+          hdiutil attach -readonly -nobrowse -owners on -imagekey diskimage-class=CRawDiskImage \
+            -mountpoint "$SYSMNT" "$GITHUB_WORKSPACE/inputs/systemos.dmg"
+          cleanup() { hdiutil detach "$SYSMNT" -force >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          IOS27_BUILD=24B156 ENABLE_SILEO=0 PY="$PYBIN" \
+            bash tools/ios27/s9/prepare-root-inputs.sh "$SYSMNT/System/Library/Caches/com.apple.dyld"
+          cleanup
+          trap - EXIT
+          P=tools/ios27/fullroot/private
+          for f in herolte-tune-ios-root.sh patches.txt undef.txt BUILD overlay/MANIFEST.sha256; do
+            test -f "$P/$f"
+          done
+
+      - name: Build full iOS 27 ARMv8.0 HFSX root (s9/build-root.sh)
+        run: |
+          set -uo pipefail
+          SIZE_GB="${{ inputs.size_gb || '28' }}"
+          set +e
+          sudo env \
+            PY="$PYBIN" \
+            IOS27_BUILD=24B156 \
+            SIZE_GB="$SIZE_GB" \
+            MIN_FREE_GB=28 \
+            ENABLE_SILEO=0 \
+            ENABLE_WIFI=0 \
+            ENABLE_AUDIO_BT=0 \
+            ENABLE_SENSORS=0 \
+            ENABLE_MODEM=0 \
+            ENABLE_CAMERA=0 \
+            ENABLE_METAL_CA=0 \
+            bash tools/ios27/s9/build-root.sh "$GITHUB_WORKSPACE/inputs" 2>&1 | tee root-build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "build-root exit code: $rc"
+          IMG=tools/ios27/fullroot/out/root-full.img
+          test -f "$IMG"
+          test -s "$IMG"
+          grep -q "BUILD-DONE" root-build.log || { echo "root build did not reach BUILD-DONE"; exit 1; }
+          # check-root hard-fails on 3 S9 overlay dylibs we intentionally omit with an empty overlay.
+          # Everything else in check-root.log must pass.
+          "$PYBIN" - <<'PY'
+          import os, re, sys
+          p = 'tools/ios27/fullroot/work/check-root.log'
+          if not os.path.exists(p):
+              sys.exit('missing check-root.log')
+          allowed = {
+              'missing usr/lib/s.dylib',
+              'missing usr/local/starbite/lib/libOSMesa.8.dylib',
+              'missing usr/local/starbite/lib/libsbgl.dylib',
+          }
+          fails = []
+          for line in open(p, errors='replace'):
+              line = line.strip()
+              if line.startswith('FAIL'):
+                  detail = line[4:].strip()
+                  if detail not in allowed:
+                      fails.append(line)
+          print('non-allowlisted FAIL count:', len(fails))
+          for f in fails[:30]:
+              print(f)
+          if fails:
+              sys.exit(1)
+          print('check-root FAIL lines are only the expected omitted S9 overlay dylibs')
+          PY
+          ls -ls "$IMG"
+
+      - name: Sparse-compress and AES-256-GCM encrypt root image
+        env:
+          ROOT_IMG_KEY_HEX: ${{ secrets.IOS27_ROOT_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ROOT_IMG_KEY_HEX" ]; then
+            echo "secret IOS27_ROOT_KEY is not configured" >&2
+            exit 1
+          fi
+          rm -rf tools/ios27/fullroot/work/cache/pre || true
+          df -h /
+          "$PYBIN" tools/ios27/ci/pack_root.py tools/ios27/fullroot/out/root-full.img "$GITHUB_WORKSPACE/dist-enc"
+          cat "$GITHUB_WORKSPACE/dist-enc/info.json" | head -12
+
+      - name: Upload encrypted root artifact (1-day retention, ciphertext only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios27-root-enc
+          path: dist-enc/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
