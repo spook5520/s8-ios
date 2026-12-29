@@ -225,7 +225,7 @@ splash_step(uint32_t permille)
  */
 #define DIAG_BASE 0x92000000ULL
 #define DIAG_SIZE 0x8000u
-#define DIAG_MAX  0x3f00u
+#define DIAG_MAX  0x0fa0u   /* stop before the entry marker at 0x92000FE0 */
 static int diag_on;
 static uint32_t diag_len;
 
@@ -269,14 +269,14 @@ diag_start(void)
 	}
 	/* xnu-12377's start_first_cpu writes "XNUELTE1" (0x3145544c45554e58) to
 	 * A5XELTE_MARKER_PA on its very first instructions, before VBAR, stacks or MMU.
-	 * dreamlte's firmware maps DIAG_BASE (0x92000000) but not the original
-	 * 0x91fff100, so tools/ios27/patch-entry-marker.py redirects the kernel's
-	 * marker to 0x92003F40: inside the mapped ramoops page, past DIAG_MAX.
-	 * Report what the previous run left there: this separates "never entered"
-	 * from "entered and died inside the kernel" without a kernel-side logger. */
-	if (pa_translates(0x92003F40ULL)) {
-		volatile const uint8_t *mk = (volatile const uint8_t *)(uintptr_t)0x92003F40ULL;
-		static const char pfx[] = "prev entry marker 92003f40: ";
+	 * dreamlte's firmware maps only the first 4 KiB page at DIAG_BASE (0x92000000):
+	 * neither 0x91fff100 nor 0x92003F40 translates.  tools/ios27/patch-entry-marker.py
+	 * redirects the kernel's marker to 0x92000FE0 in that mapped page, past DIAG_MAX,
+	 * so it survives into the next loader run.  Report and clear it to separate
+	 * "never entered" from "entered and died inside the kernel". */
+	if (pa_translates(0x92000FE0ULL)) {
+		volatile uint8_t *mk = (volatile uint8_t *)(uintptr_t)0x92000FE0ULL;
+		static const char pfx[] = "prev entry marker 92000fe0: ";
 		static const char hex[] = "0123456789abcdef";
 		for (unsigned i = 0; i < sizeof(pfx) - 1; i++) {
 			d0[diag_len++] = (uint8_t)pfx[i];
@@ -287,6 +287,9 @@ diag_start(void)
 			d0[diag_len++] = (uint8_t)hex[b & 15];
 		}
 		d0[diag_len++] = '\n';
+		for (unsigned i = 0; i < 8; i++) {
+			mk[i] = 0;
+		}
 	}
 	h0[2] = diag_len;
 	diag_on = 1;

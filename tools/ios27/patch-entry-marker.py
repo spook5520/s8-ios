@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Redirect start_first_cpu's XNUELTE1 entry marker into the mapped DIAG_BASE page.
 
-The dreamlte UEFI firmware maps DIAG_BASE (0x92000000) but not the kernel's
-original A5XELTE_MARKER_PA (0x91fff100), so loader.c's pa_translates() guard
-skipped the previous-run entry marker and could not tell "kernel never entered"
-from "kernel entered and died".  Rewrite the two movk immediates in
+The dreamlte UEFI firmware maps DIAG_BASE (0x92000000) but only the first 4 KiB
+page of it: 0x92000000 and 0x92003F40 do not share a translation even though the
+loader log never reaches DIAG_MAX.  Rewrite the two movk immediates in
 MOV64 x10, A5XELTE_MARKER_PA so the same 8-byte "XNUELTE1" stamp lands at
-0x92003F40: inside the mapped ramoops page, past the loader log's DIAG_MAX
-(0x3f00) limit, so it survives into the next loader run.
+0x92000FE0: inside that single mapped page, past the loader log's DIAG_MAX
+(0x0fa0) limit, so diag_start() can read it on the next run and pstore exports
+the line it prints.
 
 usage: patch-entry-marker.py KERNEL
 """
@@ -15,9 +15,9 @@ import struct
 import sys
 
 OLD_PA = 0x91fff100
-NEW_PA = 0x92003f40
+NEW_PA = 0x92000fe0
 OLD = (0xf2b23fea, 0xf29e200a)   # movk x10,#0x91ff,lsl#16 ; movk x10,#0xf100
-NEW = (0xf2b2400a, 0xf287e80a)   # movk x10,#0x9200,lsl#16 ; movk x10,#0x3f40
+NEW = (0xf2b2400a, 0xf281fc0a)   # movk x10,#0x9200,lsl#16 ; movk x10,#0x0fe0
 
 
 def decode_movk_x10(w):
