@@ -56,7 +56,7 @@ jobs:
       - name: Download the iOS 27 kernel (hakios-kernel of xnu27-linux)
         uses: actions/download-artifact@v4
         with:
-          name: hakios-kernel
+          name: kernel
           run-id: ${{ inputs.kernel_run || '52394794037' }}
           github-token: ${{ github.token }}
           path: kernel-art
