@@ -246,8 +246,11 @@ def main():
                 kv[k.strip()] = v.split("#", 1)[0].strip()
     for key, path in zip(("OS_DMG", "SYSTEMOS_DMG", "APPOS_DMG"), paths):
         base = path.split("/")[-1]
+        # The BuildManifest names the AEA-encrypted images with a .aea suffix
+        # while builds/<build>.conf lists the plain .dmg names.
+        cmp_base = base[:-4] if base.endswith(".aea") else base
         expected = kv.get(key, "")
-        if expected and base != expected:
+        if expected and cmp_base != expected:
             raise RuntimeError(f"BuildManifest {key} {base} != {conf} {expected}")
 
     jobs = list(zip(paths, ("os.dmg", "systemos.dmg", "appos.dmg")))
