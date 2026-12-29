@@ -241,6 +241,7 @@ diag_flush_all(void)
 }
 
 static int pa_translates(uint64_t pa);
+static void diag_put_char(char c);
 static int starts_with(const char *s, const char *prefix);
 
 static void
