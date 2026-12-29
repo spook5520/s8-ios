@@ -28,7 +28,7 @@ on:
       - 'tools/ios27/ci/**'
 
 concurrency:
-  group: ios27-root-macos
+  group: ios27-root-macos-intel
   cancel-in-progress: false
 
 defaults:
