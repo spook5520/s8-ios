@@ -4,6 +4,10 @@ name: probe-macos
 
 on:
   workflow_dispatch:
+  push:
+    branches: [smp-abox]
+    paths:
+      - '.github/workflows/probe-macos.yml'
 
 permissions:
   contents: read
