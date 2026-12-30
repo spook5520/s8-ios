@@ -1,0 +1,116 @@
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 2925bcc..610acab 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -179,11 +179,13 @@ sweet_early_mark(unsigned int stage, const char *label)
+ 	 */
+ }
+ 
+-/* Monotonic kernel_bootstrap_log() progress: slot 89 carries the raw count,
+- * stages 71..90 cycle through slots 96..115. No locks or allocation. */
++/* Monotonic kernel_bootstrap_log() progress: slot 88 carries the probe site
++ * code, slot 89 the raw count, stages 71..90 cycle through slots 96..115.
++ * No locks or allocation. */
+ void
+-sweet_early_bootlog_mark(unsigned int seq)
++sweet_early_bootlog_mark(unsigned int code, unsigned int seq)
+ {
++	a5_pmsg_write(88u, (uint64_t)code);
+ 	a5_pmsg_write(89u, (uint64_t)seq);
+ 	sweet_early_mark(71u + (seq % 20u), "kernel_bootstrap_log");
+ }
+diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
+index 19e1b13..eab6dd5 100644
+--- a/osfmk/arm64/sweet_early.h
++++ b/osfmk/arm64/sweet_early.h
+@@ -8,7 +8,7 @@
+ 
+ #if defined(SWEET)
+ void sweet_early_mark(unsigned int stage, const char *label);
+-void sweet_early_bootlog_mark(unsigned int seq);
++void sweet_early_bootlog_mark(unsigned int code, unsigned int seq);
+ void sweet_early_putc(char c);
+ void sweet_early_boot_args(const char *cmdline);
+ void sweet_early_panic(const char *fmt, va_list *args);
+@@ -21,7 +21,7 @@ static inline void sweet_early_mark(unsigned int stage, const char *label)
+ 	(void)stage;
+ 	(void)label;
+ }
+-static inline void sweet_early_bootlog_mark(unsigned int seq) { (void)seq; }
++static inline void sweet_early_bootlog_mark(unsigned int code, unsigned int seq) { (void)code; (void)seq; }
+ static inline void sweet_early_disable(void) {}
+ static inline void sweet_early_map_pmsg(uint64_t va) { (void)va; }
+ static inline void sweet_early_boot_args(const char *cmdline) { (void)cmdline; }
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index fb550fa..c247c85 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -228,15 +228,15 @@ TUNABLE(int, serverperfmode, "serverperfmode", 0);
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE)
+ #include <arm64/sweet_early.h>
+ static unsigned int a5_bootlog_seq;
+-#define A5_BOOTLOG_MARK() sweet_early_bootlog_mark(a5_bootlog_seq++)
++#define A5_BOOTLOG_MARK(code) sweet_early_bootlog_mark((code), a5_bootlog_seq++)
+ #else
+-#define A5_BOOTLOG_MARK() do {} while (0)
++#define A5_BOOTLOG_MARK(code) do {} while (0)
+ #endif
+ 
+ static inline void
+ kernel_bootstrap_log(const char *message)
+ {
+-	A5_BOOTLOG_MARK();
++	A5_BOOTLOG_MARK(1);
+ 	if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
+ 	    startup_phase >= STARTUP_SUB_KPRINTF) {
+ 		kprintf("kernel_bootstrap: %s\n", message);
+@@ -256,7 +256,7 @@ kernel_bootstrap_log(const char *message)
+ static inline void
+ kernel_bootstrap_thread_log(const char *message)
+ {
+-	A5_BOOTLOG_MARK();
++	A5_BOOTLOG_MARK(2);
+ 	if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
+ 	    startup_phase >= STARTUP_SUB_KPRINTF) {
+ 		kprintf("kernel_bootstrap_thread: %s\n", message);
+@@ -512,9 +512,11 @@ kernel_startup_initialize_upto(startup_subsystem_id_t upto)
+ 		startup_phase = cur->subsystem - 1;
+ 		kernel_startup_log(cur->subsystem);
+ 		cur->func(cur->arg);
++		A5_BOOTLOG_MARK(3);
+ 		startup_entry_cur = ++cur;
+ 	}
+ 	kernel_startup_log(upto);
++	A5_BOOTLOG_MARK(4);
+ 
+ 	if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
+ 	    upto >= STARTUP_SUB_KPRINTF) {
+@@ -570,6 +572,7 @@ kernel_bootstrap(void)
+ 
+ 	kernel_bootstrap_log("vm_mem_bootstrap");
+ 	vm_mem_bootstrap();
++	A5_BOOTLOG_MARK(11);
+ 
+ 	machine_info.memory_size = (uint32_t)mem_size;
+ #if XNU_TARGET_OS_OSX
+@@ -612,8 +615,10 @@ kernel_bootstrap(void)
+ 		}
+ 	}
+ 
++	A5_BOOTLOG_MARK(12);
+ 	kernel_bootstrap_log("console_init");
+ 	console_init();
++	A5_BOOTLOG_MARK(13);
+ 
+ 	kernel_bootstrap_log("stackshot_init");
+ 	stackshot_init();
+@@ -623,7 +628,9 @@ kernel_bootstrap(void)
+ 	mac_policy_init();
+ #endif
+ 
++	A5_BOOTLOG_MARK(14);
+ 	kernel_startup_initialize_upto(STARTUP_SUB_MACH_IPC);
++	A5_BOOTLOG_MARK(15);
+ 
+ 	/*
+ 	 * As soon as the virtual memory system is up, we record
