@@ -1,0 +1,93 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -560,6 +560,22 @@
+ .endm
+ #endif
+ 
++#if defined(A5XELTE) && A5XELTE_EARLY_FB_DEBUG
++.macro A5_PMSG_MARK word
++	MOV64	x10, 0x92004000
++	MOV64	x11, 0x43474244		/* "DBGC" */
++	str		w11, [x10]
++	str		wzr, [x10, #4]
++	mov		w12, #5
++	str		w12, [x10, #8]
++	MOV64	x11, \word
++	str		w11, [x10, #12]
++	str		wzr, [x10, #16]
++		dc	cvac, x10
++		dsb	sy
++.endm
++#endif
++
+ 	.align 2
+ 	.globl EXT(start_first_cpu)
+ LEXT(start_first_cpu)
+@@ -665,6 +681,7 @@
+ 	sub		x0, x0, x23
+ 	msr		SPSel, #0							// Set SP_EL0 to interrupt stack
+ 	mov		sp, x0
++	A5_PMSG_MARK 0x0a614e58		/* "XNa\n" */
+ 
+ 	// Load address to the C init routine into link register
+ 	adrp	lr, EXT(arm_init)@page
+@@ -692,6 +709,7 @@
+ 	str		x0, [x1], #(1 << TTE_SHIFT)			//   Invalidate and advance
+ 	subs	x2, x2, #1							//   entries--
+ 	b.ne	Linvalidate_bootstrap				// } while (entries != 0)
++	A5_PMSG_MARK 0x0a624e58		/* "XNb\n" */
+ 
+ 	/*
+ 	 * In order to reclaim memory on targets where TZ0 (or some other entity)
+@@ -731,6 +749,7 @@
+ 	 */
+ 	sub		x18, x0, x23
+ 	sub		x24, x24, x18
++	A5_PMSG_MARK 0x0a634e58		/* "XNc\n" */
+ 	add		x22, x22, x18
+ 	add		x23, x23, x18
+ 
+@@ -765,10 +784,12 @@
+ 	lsr		x5,  x24, #(ARM_TT_L2_SHIFT)
+ 	/* create_bootstrap_mapping(vbase, pbase, num_ents, L1 table, freeptr) */
+ 	create_bootstrap_mapping x0,  x4,  x5, x1, x2, x6, x10, x11, x12, x13
++	A5_PMSG_MARK 0x0a644e58		/* "XNd\n" */
+ 
+ 	/* Setup the KVA bootstrap mapping */
+ 	lsr		x5,  x24, #(ARM_TT_L2_SHIFT)
+ 	create_bootstrap_mapping x14, x15, x5, x3, x2, x9, x10, x11, x12, x13
++	A5_PMSG_MARK 0x0a654e58		/* "XNe\n" */
+ 
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
+ #if defined(A5XELTE)
+@@ -791,6 +812,7 @@
+ 	str		x11, [x12], #(1 << TTE_SHIFT)
+ 	subs	x13, x13, #1
+ 	b.ne	La5_fb_attr
++	A5_PMSG_MARK 0x0a664e58		/* "XNf\n" */
+ #endif
+ 
+ #if defined(SWEET) && !defined(A5XELTE) && !defined(FRANKEL)
+@@ -862,6 +884,7 @@
+ 	add		x0, x25, PGBYTES
+ 	and		x0, x0, #(TTBR_BADDR_MASK)
+ 	MSR_TTBR1_EL1_X0
++	A5_PMSG_MARK 0x0a674e58		/* "XNg\n" */
+ 
+ 	// Set up MAIR attr0 for normal memory, attr1 for device memory
+ 	mov		x0, xzr
+@@ -939,12 +962,14 @@
+ 	sub		x0, x0, x23
+ 1:
+ 	MSR_VBAR_EL1_X0
++	A5_PMSG_MARK 0x0a684e58		/* "XNh\n" */
+ 
+ #if HAS_APPLE_PAC
+ 	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
+ #endif /* HAS_APPLE_PAC */
+ 
+ 	// Enable caches, MMU, ROP and JOP
++	A5_PMSG_MARK 0x0a694e58		/* "XNi\n" */
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+ 	MSR_SCTLR_EL1_X0
+ 	isb		sy
