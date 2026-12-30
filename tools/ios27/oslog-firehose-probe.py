@@ -13,14 +13,20 @@ Codes are chosen with pairwise Hamming distance >= 4 and repeated in all 8
 bytes of the slot, so majority-per-bit decoding survives ramoops bit flips.
 Both pre-call and post-call sites are instrumented.
 
-    code  pre-call                              post-call
-    0x00  function entry                        -
-    0xF0  PE_parse_boot_argn(firehose_chunk_count)  -
-    0x0F  PE_parse_boot_argn(firehose_io_pages)     -
-    0xAA  ___firehose_kernel_configuration_valid    0x55 returned
-    0xCC  kmem_alloc_guard                      0x33 returned
-    0x66  ___firehose_buffer_create             0x99 returned
-    0x5A  printf(Firehose configured)           0xA5 returned / epilogue
+    code  site
+    0x00  entry
+    0xF0  pre  PE_parse_boot_argn("firehose_chunk_count")
+    0x3C  post PE_parse_boot_argn("firehose_chunk_count") returned
+    0x0F  pre  PE_parse_boot_argn("firehose_io_pages")
+    0xC3  post PE_parse_boot_argn("firehose_io_pages") returned
+    0xAA  pre  ___firehose_kernel_configuration_valid
+    0x55  post configuration_valid returned
+    0xCC  pre  kmem_alloc_guard
+    0x33  post kmem_alloc_guard returned
+    0x66  pre  ___firehose_buffer_create
+    0x99  post firehose_buffer_create returned
+    0x5A  pre  printf("Firehose configured")
+    0xA5  post printf returned / epilogue
 
 Original instructions execute verbatim inside each thunk with X10/X11/X30
 preserved, so the only behavioural change is one 8-byte store + dsb sy.
@@ -36,7 +42,9 @@ TEXT_BASE = 0xFFFFFFF007004000
 SITES = [
     (0x00, 0x00, 'entry', False),
     (0x4C, 0xF0, 'PE_parse_boot_argn(firehose_chunk_count)', True),
+    (0x50, 0x3C, 'firehose_chunk_count returned', False),
     (0x74, 0x0F, 'PE_parse_boot_argn(firehose_io_pages)', True),
+    (0x78, 0xC3, 'firehose_io_pages returned', False),
     (0x94, 0xAA, '___firehose_kernel_configuration_valid', True),
     (0x98, 0x55, 'configuration_valid returned', False),
     (0x108, 0xCC, 'kmem_alloc_guard', True),
