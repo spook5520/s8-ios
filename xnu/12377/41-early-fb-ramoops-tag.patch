@@ -1,0 +1,69 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -540,6 +540,26 @@
+  * Cold boot init routine.  Called from __start
+  *   x0 - Boot args
+  */
++#if defined(A5XELTE) && A5XELTE_EARLY_FB_DEBUG
++/* Mirror the panel stage mark into the ramoops pmsg half (0x92004000) so a
++ * boot that hangs before any kernel console is still readable from TWRP as
++ * /sys/fs/pstore/pmsg-ramoops-0. Runs before XNU allocates the 0x92000000
++ * RAM window; needs no stack or C runtime and clobbers x10-x12 only. */
++.macro A5_PMSG_STAGE stage
++	MOV64	x10, 0x92004000
++	MOV64	x11, 0x43474244		/* "DBGC" */
++	str		w11, [x10]
++	str		wzr, [x10, #4]
++	mov		w12, #5
++	str		w12, [x10, #8]
++	MOV64	x11, (0x0a314e58 + (\stage - 1))	/* "XNU1\n" .. "XNU5\n" */
++	str		w11, [x10, #12]
++	str		wzr, [x10, #16]
++		dc	cvac, x10
++		dsb	sy
++.endm
++#endif
++
+ 	.align 2
+ 	.globl EXT(start_first_cpu)
+ LEXT(start_first_cpu)
+@@ -575,6 +595,7 @@
+ 	subs	x12, x12, #1
+ 	b.ne	La5_entry_row
+ 	dsb		sy
++	A5_PMSG_STAGE 1
+ 	/* This is XNU text, drawn before stack setup or any C runtime. */
+ 	adr	x0, La5_text_entry
+ 	mov	x1, #24
+@@ -958,6 +979,7 @@
+ 	subs	x12, x12, #1
+ 	b.ne	La5_mmu_row
+ 	dsb		sy
++	A5_PMSG_STAGE 2
+ 	/* Preserve the arm_init KVA return address across the text routine. */
+ 	mov	x17, lr
+ 	adr	x0, La5_text_mmu
+@@ -1010,6 +1032,7 @@
+ 	subs	x12, x12, #1
+ 	b.ne	La5_fp_enabled_row
+ 	dsb	sy
++	A5_PMSG_STAGE 3
+ #endif
+ #else
+ #if (!CONFIG_KERNEL_INTEGRITY || (CONFIG_KERNEL_INTEGRITY && !defined(KERNEL_INTEGRITY_WT)))
+@@ -1058,6 +1081,7 @@
+ 	subs	x12, x12, #1
+ 	b.ne	La5_tunables_done_row
+ 	dsb	sy
++	A5_PMSG_STAGE 4
+ #endif
+ 
+ #if HAS_CLUSTER && !NO_CPU_OVRD
+@@ -1105,6 +1129,7 @@
+ 	subs	x12, x12, #1
+ 	b.ne	La5_arm_init_jump_row
+ 	dsb	sy
++	A5_PMSG_STAGE 5
+ #endif
+ #else
+ #if KASAN
