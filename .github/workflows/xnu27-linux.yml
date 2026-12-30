@@ -107,6 +107,10 @@ jobs:
           MACHINE: ${{ inputs.machine }}
         run: bash tools/make-kernel.sh -j"$(nproc)"
 
+      - name: Rewrite kernel LSE atomics for ARMv8.0 (Exynos 8895)
+        if: inputs.profile == 'ios-27' && success()
+        run: python3 tools/ios27/kernel-lse-fix.py hakios-kernel
+
       - name: Verify kernel
         run: |
           set -euo pipefail
