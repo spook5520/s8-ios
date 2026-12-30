@@ -111,6 +111,10 @@ jobs:
         if: inputs.profile == 'ios-27' && success()
         run: python3 tools/ios27/kernel-lse-fix.py hakios-kernel
 
+      - name: Instrument _oslog_init_firehose with pmsg site probes
+        if: inputs.profile == 'ios-27' && success()
+        run: python3 tools/ios27/oslog-firehose-probe.py hakios-kernel
+
       - name: Verify kernel
         run: |
           set -euo pipefail
