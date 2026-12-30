@@ -11,20 +11,20 @@
  	MOV64	x11, \word
 --- a/osfmk/arm64/sweet_early.c
 +++ b/osfmk/arm64/sweet_early.c
-@@ -99,6 +99,33 @@
+@@ -99,6 +99,31 @@
  void
  sweet_early_mark(unsigned int stage, const char *label)
  {
-+	/* Mirror the stage into the ramoops pmsg slot array at
-+	 * 0x92004100 + (32 + stage) * 16 under one 2 KiB DBGC record, before the
-+	 * quiet-boot check so it works without -v. Bootstrap TTBR0 maps
-+	 * 0x92000000 VA=PA while TTBR0 is live. No stack or locks; x10-x11 only. */
++/* Mirror the stage into the ramoops pmsg slot array at
++ * 0x92004100 + (32 + stage) * 16 under one 2 KiB DBGC record, before the
++ * quiet-boot check so it works without -v. Bootstrap TTBR0 maps
++ * 0x92000000 VA=PA while TTBR0 is live. No stack or locks; x10-x11 only. */
 +	if (stage > 9 && (stage < 21 || stage > 29)) {
 +		return;
 +	}
-+	uint32_t slot = 32u + (stage & 0x3fu);
-+	uint32_t word = 0x0a000000u | ((0x30u + (stage % 10u)) << 16) |
-+	    ((0x30u + (stage / 10u)) << 8) | 0x53u;  /* "S01\n" .. "S29\n" */
++	uint64_t slot_pa = 0x92004100ULL + ((uint64_t)(32u + (stage & 0x3fu)) << 4);
++	uint64_t word = (uint64_t)(0x0a000000u | ((0x30u + (stage % 10u)) << 16) |
++	    ((0x30u + (stage / 10u)) << 8) | 0x53u);  /* "S01\n" .. "S29\n" */
 +	__asm__ volatile(
 +		"movz	x10, #0\n\t"
 +		"movk	x10, #0x9200, lsl #16\n\t"
@@ -34,14 +34,12 @@
 +		"str	wzr, [x10, #4]\n\t"
 +		"movz	x11, #0x0800\n\t"
 +		"str	w11, [x10, #8]\n\t"
-+		"add	x10, x10, #0x100\n\t"
-+		"lsl	x11, %0, #4\n\t"
-+		"add	x10, x10, x11\n\t"
-+		"mov	w11, %1\n\t"
++		"mov	x10, %0\n\t"
++		"mov	x11, %1\n\t"
 +		"str	x11, [x10]\n\t"
 +		"dc	cvac, x10\n\t"
 +		"dsb	sy"
-+		: : "r"(slot), "r"(word) : "x10", "x11", "memory");
++		: : "r"(slot_pa), "r"(word) : "x10", "x11", "memory");
  	if (!a5_active || a5_quiet) {
  		return;
  	}
