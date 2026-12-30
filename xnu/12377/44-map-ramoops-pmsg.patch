@@ -1,0 +1,18 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -833,6 +833,15 @@
+ #endif
+ 
+ #endif
++#if defined(A5XELTE) && A5XELTE_EARLY_FB_DEBUG
++	/* Map the 2 MiB ramoops/pmsg window VA=PA so pmsg stage marks written
++	 * after the MMU is enabled do not fault. Normal write-back, 1 L2 page. */
++	MOV64	x0, 0x92000000
++	mov		x4, x0
++	mov		x5, #1
++	create_bootstrap_mapping x0, x4, x5, x1, x2, x6, x10, x11, x12, x13
++#endif
++
+ 	/* Ensure TTEs are visible */
+ 	dsb		ish
+ 
