@@ -9,20 +9,19 @@
  	str		w11, [x10, #8]
  	MOV64	x10, (0x92004100 + (\slot * 16))
  	MOV64	x11, \word
---- a/osfmk/arm64/sweet_early.h
-+++ b/osfmk/arm64/sweet_early.h
-@@ -16,8 +16,34 @@
- #else
- static inline void sweet_early_mark(unsigned int stage, const char *label)
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -99,6 +99,33 @@
+ void
+ sweet_early_mark(unsigned int stage, const char *label)
  {
--	(void)stage;
- 	(void)label;
-+	/* Mirror the C-side boot stage into the ramoops pmsg slot array at
-+	 * 0x92004100 + (32 + stage) * 16 (under one 2 KiB DBGC record), so a boot
-+	 * that hangs inside arm_init/arm_vm_init is traceable from TWRP's
-+	 * /sys/fs/pstore/pmsg-ramoops-0. The bootstrap TTBR0 maps 0x92000000
-+	 * VA=PA until arm_vm_init disables the early console. No stack or locks;
-+	 * clobbers x10-x12 only. */
++	/* Mirror the stage into the ramoops pmsg slot array at
++	 * 0x92004100 + (32 + stage) * 16 under one 2 KiB DBGC record, before the
++	 * quiet-boot check so it works without -v. Bootstrap TTBR0 maps
++	 * 0x92000000 VA=PA while TTBR0 is live. No stack or locks; x10-x11 only. */
++	if (stage > 9 && (stage < 21 || stage > 29)) {
++		return;
++	}
 +	uint32_t slot = 32u + (stage & 0x3fu);
 +	uint32_t word = 0x0a000000u | ((0x30u + (stage % 10u)) << 16) |
 +	    ((0x30u + (stage / 10u)) << 8) | 0x53u;  /* "S01\n" .. "S29\n" */
@@ -40,10 +39,9 @@
 +		"add	x10, x10, x11\n\t"
 +		"mov	w11, %1\n\t"
 +		"str	x11, [x10]\n\t"
-+		"str	x11, [x10, #8]\n\t"
 +		"dc	cvac, x10\n\t"
 +		"dsb	sy"
 +		: : "r"(slot), "r"(word) : "x10", "x11", "memory");
- }
- static inline void sweet_early_disable(void) {}
- static inline void sweet_early_boot_args(const char *cmdline) { (void)cmdline; }
+ 	if (!a5_active || a5_quiet) {
+ 		return;
+ 	}
