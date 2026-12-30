@@ -1,0 +1,82 @@
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index c77275c..2925bcc 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -157,7 +157,9 @@ sweet_early_mark(unsigned int stage, const char *label)
+ 	}
+ 	uint64_t word = (uint64_t)(0x0a000000u | ((0x30u + (stage % 10u)) << 16) |
+ 	    ((0x30u + (stage / 10u)) << 8) | 0x53u);  /* "S01\n" .. "S90\n" */
+-	a5_pmsg_write(32u + (stage & 0x3fu), word);
++	/* Stages 71..90 are kernel_bootstrap_log() milestones; keep them in
++	 * slots 96..115 so they do not overwrite the S07..S26 trace. */
++	a5_pmsg_write(stage >= 71u ? 96u + (stage - 71u) : 32u + (stage & 0x3fu), word);
+ 	if (!a5_active || a5_quiet) {
+ 		return;
+ 	}
+@@ -177,6 +179,15 @@ sweet_early_mark(unsigned int stage, const char *label)
+ 	 */
+ }
+ 
++/* Monotonic kernel_bootstrap_log() progress: slot 89 carries the raw count,
++ * stages 71..90 cycle through slots 96..115. No locks or allocation. */
++void
++sweet_early_bootlog_mark(unsigned int seq)
++{
++	a5_pmsg_write(89u, (uint64_t)seq);
++	sweet_early_mark(71u + (seq % 20u), "kernel_bootstrap_log");
++}
++
+ /* Mirror the panic text into pmsg slots 91..110 (8 bytes each) with a "PNIC\n" tag at slot 90. */
+ static void
+ a5_pmsg_panic_putc(char c)
+diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
+index 9a4f286..19e1b13 100644
+--- a/osfmk/arm64/sweet_early.h
++++ b/osfmk/arm64/sweet_early.h
+@@ -8,6 +8,7 @@
+ 
+ #if defined(SWEET)
+ void sweet_early_mark(unsigned int stage, const char *label);
++void sweet_early_bootlog_mark(unsigned int seq);
+ void sweet_early_putc(char c);
+ void sweet_early_boot_args(const char *cmdline);
+ void sweet_early_panic(const char *fmt, va_list *args);
+@@ -20,6 +21,7 @@ static inline void sweet_early_mark(unsigned int stage, const char *label)
+ 	(void)stage;
+ 	(void)label;
+ }
++static inline void sweet_early_bootlog_mark(unsigned int seq) { (void)seq; }
+ static inline void sweet_early_disable(void) {}
+ static inline void sweet_early_map_pmsg(uint64_t va) { (void)va; }
+ static inline void sweet_early_boot_args(const char *cmdline) { (void)cmdline; }
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index 6518795..fb550fa 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -225,9 +225,18 @@ TUNABLE(startup_debug_t, startup_debug, "startup_debug", 0);
+ /* Indicates a server boot when set */
+ TUNABLE(int, serverperfmode, "serverperfmode", 0);
+ 
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++#include <arm64/sweet_early.h>
++static unsigned int a5_bootlog_seq;
++#define A5_BOOTLOG_MARK() sweet_early_bootlog_mark(a5_bootlog_seq++)
++#else
++#define A5_BOOTLOG_MARK() do {} while (0)
++#endif
++
+ static inline void
+ kernel_bootstrap_log(const char *message)
+ {
++	A5_BOOTLOG_MARK();
+ 	if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
+ 	    startup_phase >= STARTUP_SUB_KPRINTF) {
+ 		kprintf("kernel_bootstrap: %s\n", message);
+@@ -247,6 +256,7 @@ kernel_bootstrap_log(const char *message)
+ static inline void
+ kernel_bootstrap_thread_log(const char *message)
+ {
++	A5_BOOTLOG_MARK();
+ 	if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
+ 	    startup_phase >= STARTUP_SUB_KPRINTF) {
+ 		kprintf("kernel_bootstrap_thread: %s\n", message);
