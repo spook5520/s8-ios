@@ -2,34 +2,29 @@
 """Instrument _oslog_init_firehose with robust pmsg slot-85 site probes.
 
 The function comes from libfirehose_kernel.a (no source in the xnu tree), so we
-patch its instructions in the linked Mach-O. Each probe writes an 8-byte
-repeated code into pmsg slot 85 through the static TTBR1 alias installed before
-TTBR0 teardown:
+patch its BL sites in the linked Mach-O. Each thunk writes a repeated 8-byte
+code into pmsg slot 85 through the static TTBR1 alias installed before TTBR0
+teardown, once before the original call (pre-code) and once after it returns
+(post-code):
 
     A5_PMSG_VA = VM_MIN_KERNEL_ADDRESS + ARM_TT_L2_SIZE = 0xffffffe000200000
     slot 85 VA = A5_PMSG_VA + 0x4100 + 85 * 16 = 0xffffffe000204650
 
 Codes are chosen with pairwise Hamming distance >= 4 and repeated in all 8
 bytes of the slot, so majority-per-bit decoding survives ramoops bit flips.
-Both pre-call and post-call sites are instrumented.
+No PC-relative instruction is ever relocated to a thunk.
 
     code  site
     0x00  entry
-    0xF0  pre  PE_parse_boot_argn("firehose_chunk_count")
-    0x3C  post PE_parse_boot_argn("firehose_chunk_count") returned
-    0x0F  pre  PE_parse_boot_argn("firehose_io_pages")
-    0xC3  post PE_parse_boot_argn("firehose_io_pages") returned
-    0xAA  pre  ___firehose_kernel_configuration_valid
-    0x55  post configuration_valid returned
-    0xCC  pre  kmem_alloc_guard
-    0x33  post kmem_alloc_guard returned
-    0x66  pre  ___firehose_buffer_create
-    0x99  post firehose_buffer_create returned
-    0x5A  pre  printf("Firehose configured")
-    0xA5  post printf returned / epilogue
+    0xF0 / 0x3C  PE_parse_boot_argn("firehose_chunk_count")   pre / post
+    0x0F / 0xC3  PE_parse_boot_argn("firehose_io_pages")      pre / post
+    0xAA / 0x55  ___firehose_kernel_configuration_valid      pre / post
+    0xCC / 0x33  kmem_alloc_guard                            pre / post
+    0x66 / 0x99  ___firehose_buffer_create                   pre / post
+    0x5A / 0xA5  printf("Firehose configured")               pre / post
 
-Original instructions execute verbatim inside each thunk with X10/X11/X30
-preserved, so the only behavioural change is one 8-byte store + dsb sy.
+X10/X11/X30 are saved and restored around every store, so the original call
+receives exactly the register state it would have without instrumentation.
 """
 import hashlib
 import struct
@@ -38,23 +33,16 @@ import sys
 SLOT85_VA = 0xFFFFFFE000204650
 TEXT_BASE = 0xFFFFFFF007004000
 
-# Relative to _oslog_init_firehose; (offset, code, description, is_bl)
+# Relative to _oslog_init_firehose; (offset, pre_code, post_code, description)
 SITES = [
-    (0x00, 0x00, 'entry', False),
-    (0x4C, 0xF0, 'PE_parse_boot_argn(firehose_chunk_count)', True),
-    (0x50, 0x3C, 'firehose_chunk_count returned', False),
-    (0x74, 0x0F, 'PE_parse_boot_argn(firehose_io_pages)', True),
-    (0x78, 0xC3, 'firehose_io_pages returned', False),
-    (0x94, 0xAA, '___firehose_kernel_configuration_valid', True),
-    (0x98, 0x55, 'configuration_valid returned', False),
-    (0x108, 0xCC, 'kmem_alloc_guard', True),
-    (0x10C, 0x33, 'kmem_alloc_guard returned', False),
-    (0x128, 0x66, '___firehose_buffer_create', True),
-    (0x12C, 0x99, 'firehose_buffer_create returned', False),
-    (0x144, 0x5A, 'printf(Firehose configured)', True),
-    (0x148, 0xA5, 'printf returned / epilogue', False),
+    (0x4C, 0xF0, 0x3C, 'PE_parse_boot_argn(firehose_chunk_count)'),
+    (0x74, 0x0F, 0xC3, 'PE_parse_boot_argn(firehose_io_pages)'),
+    (0x94, 0xAA, 0x55, '___firehose_kernel_configuration_valid'),
+    (0x108, 0xCC, 0x33, 'kmem_alloc_guard'),
+    (0x128, 0x66, 0x99, '___firehose_buffer_create'),
+    (0x144, 0x5A, 0xA5, 'printf(Firehose configured)'),
 ]
-CODES = [c for _, c, _, _ in SITES]
+CODES = [0x00] + [c for _, pre, post, _ in SITES for c in (pre, post)]
 for i, a in enumerate(CODES):
     for b in CODES[i + 1:]:
         assert bin(a ^ b).count('1') >= 4, (hex(a), hex(b))
@@ -81,6 +69,22 @@ def write_slot_words(code, tmp=10):
     return mov_imm64(tmp, SLOT85_VA) + mov_imm64(11, val) + [
         0xF9000000 | (tmp << 5) | 11,    # STR X11, [X10]
         0xD5033F9F,                      # DSB SY
+    ]
+
+
+def save_regs():
+    return [
+        0xD10083FF,                                      # SUB SP, SP, #0x20
+        0xA9000000 | (11 << 10) | (31 << 5) | 10,        # STP X10, X11, [SP]
+        0xF9000800 | (31 << 5) | 30,                     # STR X30, [SP,#0x10]
+    ]
+
+
+def restore_regs():
+    return [
+        0xA9400000 | (11 << 10) | (31 << 5) | 10,        # LDP X10, X11, [SP]
+        0xF9400800 | (31 << 5) | 30,                     # LDR X30, [SP,#0x10]
+        0x910083FF,                                      # ADD SP, SP, #0x20
     ]
 
 
@@ -119,49 +123,36 @@ def main():
     pool_end = kd_fo + kd_fsz
     print(f'_oslog_init_firehose {va:#x}, __KLD probe pool {pool:#x}..{pool_end:#x}')
 
-    cur = pool
-    for rel, code, desc, is_bl in SITES:
+    # Entry thunk: write code 0, then perform the original SUB SP, SP, #0x50.
+    body = write_slot_words(0) + [orig_entry, 0xD65F03C0]
+    assert pool + len(body) * 4 <= pool_end, 'probe pool exhausted'
+    tva = kd[1] + pool - kd_fo
+    print(f'  code 00: entry                                        site {va:#x} -> thunk {tva:#x} ({len(body) * 4} B)')
+    if not dry:
+        struct.pack_into('<I', d, fo, bl(tva - va))
+        for k, tw in enumerate(body):
+            struct.pack_into('<I', d, pool + k * 4, tw)
+    cur = pool + len(body) * 4
+
+    for rel, pre, post, desc in SITES:
         site_va = va + rel
         site_fo = fo + rel
         w, = struct.unpack_from('<I', d, site_fo)
-        body = []
-        if code == 0:
-            # Entry: X10/X11 are not live yet; write code 0 then original prologue.
-            body = write_slot_words(0) + [orig_entry, 0xD65F03C0]
-        else:
-            # Save X10/X11 (and X30 for BL) around the store so the original
-            # instruction sees exactly the register state it would otherwise see.
-            pro = [
-                0xD10083FF,                                      # SUB SP, SP, #0x20
-                0xA9000000 | (11 << 10) | (31 << 5) | 10,        # STP X10, X11, [SP]
-                0xF9000800 | (31 << 5) | 30,                     # STR X30, [SP,#0x10]
-            ]
-            ep = [
-                0xA9400000 | (11 << 10) | (31 << 5) | 10,        # LDP X10, X11, [SP]
-                0xF9400800 | (31 << 5) | 30,                     # LDR X30, [SP,#0x10]
-                0x910083FF,                                      # ADD SP, SP, #0x20
-            ]
-            if is_bl:
-                assert (w & 0xFC000000) == 0x94000000, (desc, hex(w))
-                disp = w & 0x03FFFFFF
-                if disp & (1 << 25):
-                    disp -= (1 << 26)
-                target = site_va + disp * 4
-                bl_va = kd[1] + cur + len(pro + write_slot_words(code) + ep) * 4 - kd_fo
-                body = pro + write_slot_words(code) + ep + [
-                    bl(target - bl_va),
-                    0xD65F03C0,                                  # RET -> site_va + 4
-                ]
-            else:
-                assert (w & 0xFC000000) != 0x14000000 and (w & 0xFF000010) != 0x54000000, \
-                    ('PC-relative branch cannot be relocated to thunk', desc, hex(w))
-                body = pro + write_slot_words(code) + ep + [
-                    w,                                           # original instruction
-                    0xD65F03C0,                                  # RET -> site_va + 4
-                ]
+        assert (w & 0xFC000000) == 0x94000000, (desc, hex(w))
+        disp = w & 0x03FFFFFF
+        if disp & (1 << 25):
+            disp -= (1 << 26)
+        target = site_va + disp * 4
+        pro = save_regs() + write_slot_words(pre) + restore_regs()
+        bl_va = kd[1] + cur + len(pro) * 4 - kd_fo
+        body = pro + [
+            bl(target - bl_va),
+        ] + save_regs() + write_slot_words(post) + restore_regs() + [
+            0xD65F03C0,                                  # RET -> site_va + 4
+        ]
         assert cur + len(body) * 4 <= pool_end, 'probe pool exhausted'
         tva = kd[1] + cur - kd_fo
-        print(f'  code {code:02x}: {desc:44s} site {site_va:#x} -> thunk {tva:#x} ({len(body) * 4} B)')
+        print(f'  code {pre:02x}/{post:02x}: {desc:42s} site {site_va:#x} -> thunk {tva:#x} ({len(body) * 4} B)')
         if not dry:
             struct.pack_into('<I', d, site_fo, bl(tva - site_va))
             for k, tw in enumerate(body):
