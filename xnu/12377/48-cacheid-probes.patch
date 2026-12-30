@@ -1,0 +1,123 @@
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -143,6 +143,32 @@
+ 	 */
+ }
+ 
++/* Mirror the panic text into pmsg slots 91..110 (8 bytes each) with a "PNIC\n" tag at slot 90. */
++static void
++a5_pmsg_panic_putc(char c)
++{
++	static uint64_t buf, slot;
++	static unsigned int nchar;
++	if (slot >= 20) {
++		return;
++	}
++	buf |= (uint64_t)(unsigned char)c << (8u * (nchar & 7u));
++	if ((++nchar & 7u) != 0) {
++		return;
++	}
++	uint64_t pa = 0x92004100ULL + ((91u + slot) << 4);
++	uint64_t w = buf;
++	__asm__ volatile(
++		"mov\tx10, %0\n\t"
++		"mov\tx11, %1\n\t"
++		"str\tx11, [x10]\n\t"
++		"dc\tcvac, x10\n\t"
++		"dsb\tsy"
++		: : "r"(pa), "r"(w) : "x10", "x11", "memory");
++	buf = 0;
++	slot++;
++}
++
+ void
+ sweet_early_panic(const char *fmt, va_list *args)
+ {
+@@ -150,11 +176,24 @@
+ 		return;
+ 	}
+ 	a5_panicking = 1;
++	uint64_t pa = 0x92004100ULL + (90u << 4);
++	uint64_t w = 0x0a434e50ULL;     /* "PNIC\n" */
++	__asm__ volatile(
++		"mov\tx10, %0\n\t"
++		"mov\tx11, %1\n\t"
++		"str\tx11, [x10]\n\t"
++		"dc\tcvac, x10\n\t"
++		"dsb\tsy"
++		: : "r"(pa), "r"(w) : "x10", "x11", "memory");
+ 	a5_string("A5 XNU PANIC: ");
+ 	va_list copy;
+ 	va_copy(copy, *args);
+ 	_doprnt(fmt, &copy, sweet_early_putc, 16);
+ 	va_end(copy);
++	va_list copy2;
++	va_copy(copy2, *args);
++	_doprnt(fmt, &copy2, a5_pmsg_panic_putc, 16);
++	va_end(copy2);
+ 	sweet_early_putc('\n');
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+diff --git a/osfmk/arm/cpuid.c b/osfmk/arm/cpuid.c
+--- a/osfmk/arm/cpuid.c
++++ b/osfmk/arm/cpuid.c
+@@ -35,6 +35,7 @@
+ #include <arm/cpu_data_internal.h>
+ #include <arm64/proc_reg.h>
+ #include <arm64/scion_ccsidr.h>
++#include <arm64/sweet_early.h>
+ #include <kern/lock_rw.h>
+ #include <vm/vm_page.h>
+ 
+@@ -418,6 +419,7 @@
+ 	cluster_type_t cluster_type = ml_get_topology_info()->cpus[ml_get_cpu_number_local()].cluster_type;
+ 	uint8_t prev_cpuid_cache_info_bitmap = os_atomic_or_orig(&cpuid_cache_info_bitmap,
+ 	    (uint8_t)(1 << cluster_type), acq_rel);
++	sweet_early_mark(41, "do_cacheid: bitmap");
+ 	if (prev_cpuid_cache_info_bitmap & (1 << cluster_type)) {
+ 		return;
+ 	}
+@@ -425,6 +427,7 @@
+ 	cache_info_t *cpuid_cache_info_p = &cpuid_cache_info[cluster_type];
+ 
+ 	arm_cache_clidr_info.value = machine_read_clidr();
++	sweet_early_mark(42, "do_cacheid: clidr");
+ 
+ 
+ 	/*
+@@ -439,6 +442,7 @@
+ 
+ 	machine_write_csselr(CSSELR_L1, CSSELR_DATA_UNIFIED);
+ 	cache = cpuid_selected_cache();
++	sweet_early_mark(43, "do_cacheid: L1 ccsidr");
+ 
+ 	cpuid_cache_info_p->c_unified = (arm_cache_clidr_info.bits.Ctype1 == 0x4) ? 1 : 0;
+ 
+@@ -501,8 +505,10 @@
+ 		 * TODO: Are there any special considerations for our unusual
+ 		 * cache geometries (3MB)?
+ 		 */
++		sweet_early_mark(44, "do_cacheid: before colors kprintf");
+ 		vm_cache_geometry_colors = (cache.numsets * cache.linesz) / PAGE_SIZE;
+ 		kprintf(" vm_cache_geometry_colors: %d\n", vm_cache_geometry_colors);
++		sweet_early_mark(45, "do_cacheid: after colors kprintf");
+ 	} else {
+ 		cpuid_cache_info_p->c_l2size = 0;
+ 
+@@ -524,6 +530,7 @@
+ 		thread_wakeup((event_t)&cpuid_cache_info_p->c_valid);
+ 	}
+ 
++	sweet_early_mark(46, "do_cacheid: before final kprintf");
+ 	kprintf("%s() - %u bytes %s cache (I:%u D:%u (%s)), %u-way assoc, %u bytes/line\n",
+ 	    __FUNCTION__,
+ 	    cpuid_cache_info_p->c_dsize + cpuid_cache_info_p->c_isize,
+@@ -534,6 +541,7 @@
+ 	    (cpuid_cache_info_p->c_unified) ? "unified" : "separate",
+ 	    cpuid_cache_info_p->c_assoc,
+ 	    cpuid_cache_info_p->c_linesz);
++	sweet_early_mark(47, "do_cacheid: return");
+ }
+ 
+ cache_info_t   *
