@@ -1,0 +1,26 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -973,6 +973,7 @@
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+ 	MSR_SCTLR_EL1_X0
+ 	isb		sy
++	A5_PMSG_MARK 0x0a6a4e58		/* "XNj\n" */
+ #if defined(STARLTE)
+ 	/* Cortex-A55: PSTATE.PAN off (SCTLR.SPAN keeps it off from here). The
+ 	 * A53-targeted assembler has no PAN name: msr PAN, #0 = 0xd500409f.
+@@ -985,6 +986,7 @@
+ 1:
+ 	isb		sy
+ #endif
++	A5_PMSG_MARK 0x0a6b4e58		/* "XNk\n" */
+ 
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
+ #if defined(A5XELTE) && A5XELTE_EARLY_FB_DEBUG
+@@ -1003,6 +1005,7 @@
+ 	add		x10, x10, x15
+ 	subs	x12, x12, #1
+ 	b.ne	La5_mmu_row
++	A5_PMSG_MARK 0x0a6c4e58		/* "XNl\n" */
+ 	dsb		sy
+ 	A5_PMSG_STAGE 2
+ 	/* Preserve the arm_init KVA return address across the text routine. */
