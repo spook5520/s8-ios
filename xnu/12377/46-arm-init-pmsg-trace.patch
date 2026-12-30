@@ -24,8 +24,8 @@
 +	 * VA=PA until arm_vm_init disables the early console. No stack or locks;
 +	 * clobbers x10-x12 only. */
 +	uint32_t slot = 32u + (stage & 0x3fu);
-+	uint32_t word = 0x53000000u | ((0x30u + (stage / 10u)) << 16) |
-+	    ((0x30u + (stage % 10u)) << 8) | 0x0au;  /* "S01\n" .. "S29\n" */
++	uint32_t word = 0x0a000000u | ((0x30u + (stage % 10u)) << 16) |
++	    ((0x30u + (stage / 10u)) << 8) | 0x53u;  /* "S01\n" .. "S29\n" */
 +	__asm__ volatile(
 +		"movz	x10, #0\n\t"
 +		"movk	x10, #0x9200, lsl #16\n\t"
