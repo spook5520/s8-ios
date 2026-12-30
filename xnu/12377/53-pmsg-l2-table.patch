@@ -1,0 +1,24 @@
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 8f82f0f..18bedb7 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2179,7 +2179,18 @@ a5_map_pmsg_final(void)
+ {
+ 	const vm_map_address_t va = A5_PMSG_VA;
+ 	assert(va + ARM_TT_L2_SIZE <= gVirtBase);
+-	tt_entry_t l1 = cpu_tte[(va & ARM_TT_L1_INDEX_MASK) >> ARM_TT_L1_SHIFT];
++	/* On A5XELTE the low L1 range (VM_MIN_KERNEL_ADDRESS..gVirtBase) has not
++	 * been populated by init_ptpages() yet at this point, so allocate the L2
++	 * table here when the L1 slot is still empty. */
++	tt_entry_t *l1_ttep = cpu_tte + L1_TABLE_T1_INDEX(va, TCR_EL1_BOOT);
++	tt_entry_t l1 = *l1_ttep;
++	if ((l1 & ARM_TTE_VALID) == 0) {
++		vm_offset_t ptpage_vaddr = alloc_ptpage(TRUE);
++		l1 = (kvtophys(ptpage_vaddr) & ARM_TTE_TABLE_MASK) |
++		    ARM_TTE_TYPE_TABLE | ARM_TTE_VALID | ARM_TTE_TABLE_PXN | ARM_TTE_TABLE_XN;
++		*l1_ttep = l1;
++		bzero((void *)ptpage_vaddr, ARM_PGBYTES);
++	}
+ 	assert((l1 & (ARM_TTE_VALID | ARM_TTE_TYPE_MASK)) == (ARM_TTE_VALID | ARM_TTE_TYPE_TABLE));
+ 	tt_entry_t *l2 = (tt_entry_t *)phystokv(l1 & ARM_TTE_TABLE_MASK);
+ 	tt_entry_t *slot = &l2[(va & ARM_TT_L2_INDEX_MASK) >> ARM_TT_L2_SHIFT];
