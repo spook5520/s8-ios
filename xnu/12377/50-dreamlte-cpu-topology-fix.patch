@@ -1,0 +1,24 @@
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -1490,15 +1490,10 @@
+ 	if (PE_parse_boot_arg_str("loader_platform", lp, sizeof(lp)) &&
+ 	    strcmp(lp, "dreamlte") == 0) {
+-		/* Exynos 8895 (Galaxy S8): the ADT's cpu@ reg puts the A53 cluster in bit 16
+-		 * (0x10000..0x10003) and the M2 cluster at 0x0..0x3, while MPIDR_EL1 has
+-		 * Aff1=1/Aff0=0..3 on A53 and Aff1=0/Aff0=0..3 on M2. */
+-		if (phys_id & (1U << 31)) {
+-			uint32_t aff = phys_id & (MPIDR_AFF1_MASK | MPIDR_AFF0_MASK);
+-			phys_id = (aff & MPIDR_AFF1_MASK) ?
+-			    (0x10000u | (aff & MPIDR_AFF0_MASK)) : (aff & MPIDR_AFF0_MASK);
+-		} else {
+-			phys_id &= 0x10000u | MPIDR_AFF0_MASK;
+-		}
++		/* Exynos 8895 (Galaxy S8): both MPIDR_EL1 (0x80000100..0x80000103 on
++		 * Cortex-A53, 0x80000000..0x80000003 on Mongoose M2) and the ADT's
++		 * cpu@ reg (0x100..0x103 and 0x0..0x3, little-endian u32) use the
++		 * same Aff1:Aff0 encoding; only the RES1/U bit 31 differs. */
++		phys_id &= MPIDR_AFF1_MASK | MPIDR_AFF0_MASK;
+ 	} else if (phys_id & (1U << 31)) {
+ 		/* Callers pass an ADT reg (bit 31 clear) or a raw MPIDR (bit 31 RES1).
+ 		 * The Mongoose M3s' MPIDR has no MT bit and the same Aff1:Aff0 as A55
