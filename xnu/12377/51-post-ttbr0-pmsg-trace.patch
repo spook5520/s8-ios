@@ -1,0 +1,246 @@
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 47b9962..c77275c 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -28,6 +28,18 @@ extern unsigned char iso_font[256 * 16];
+  * bootloader's splash survives. A panic always draws.
+  */
+ static unsigned int a5_row = 4, a5_col, a5_active = 1, a5_panicking, a5_quiet = 1;
++/* After arm_vm_init drops TTBR0, the ramoops pmsg half (0x92004000) is
++ * outside the kernel physmap; arm_vm_init maps it with ml_io_map() once
++ * pmap_bootstrap() is ready and hands us the VA here. */
++static uint64_t a5_pmsg_va;
++static unsigned int a5_pmsg_mapped;
++
++void
++sweet_early_map_pmsg(uint64_t va)
++{
++	a5_pmsg_va = va;
++	a5_pmsg_mapped = (va != 0);
++}
+ 
+ void
+ sweet_early_boot_args(const char *cmdline)
+@@ -96,34 +108,56 @@ a5_string(const char *s)
+ 	}
+ }
+ 
++/* Write one 8-byte slot into the 2 KiB DBGC ramoops record. While the
++ * bootstrap TTBR0 VA=PA map is live (a5_active), use the physical address
++ * with dc cvac; after TTBR0 is off, use the ml_io_map() Device alias with
++ * plain str + dsb sy. No stack or locks; x10-x11 only. */
++static void
++a5_pmsg_write(uint64_t slot, uint64_t word)
++{
++	if (!a5_active && !a5_pmsg_mapped) {
++		return;
++	}
++	uint64_t pa = 0x92004100ULL + (slot << 4);
++	if (a5_pmsg_mapped) {
++		uint64_t va = a5_pmsg_va + (pa - 0x92000000ULL);
++		__asm__ volatile(
++			"mov	x10, %0\n\t"
++			"mov	x11, %1\n\t"
++			"str	x11, [x10]\n\t"
++			"dsb	sy"
++			: : "r"(va), "r"(word) : "x10", "x11", "memory");
++	} else {
++		__asm__ volatile(
++			"movz	x10, #0\n\t"
++			"movk	x10, #0x9200, lsl #16\n\t"
++			"movz	x11, #0x4244\n\t"
++			"movk	x11, #0x4347, lsl #16\n\t"    /* "DBGC" */
++			"str	w11, [x10]\n\t"
++			"str	wzr, [x10, #4]\n\t"
++			"movz	x11, #0x0800\n\t"
++			"str	w11, [x10, #8]\n\t"
++			"mov	x10, %0\n\t"
++			"mov	x11, %1\n\t"
++			"str	x11, [x10]\n\t"
++			"dc	cvac, x10\n\t"
++			"dsb	sy"
++			: : "r"(pa), "r"(word) : "x10", "x11", "memory");
++	}
++}
++
+ void
+ sweet_early_mark(unsigned int stage, const char *label)
+ {
+ /* Mirror the stage into the ramoops pmsg slot array at
+  * 0x92004100 + (32 + stage) * 16 under one 2 KiB DBGC record, before the
+- * quiet-boot check so it works without -v. Bootstrap TTBR0 maps
+- * 0x92000000 VA=PA while TTBR0 is live. No stack or locks; x10-x11 only. */
+-	if (stage > 60 || (stage > 9 && stage < 21)) {
++ * quiet-boot check so it works without -v. */
++	if (stage > 90) {
+ 		return;
+ 	}
+-	uint64_t slot_pa = 0x92004100ULL + ((uint64_t)(32u + (stage & 0x3fu)) << 4);
+ 	uint64_t word = (uint64_t)(0x0a000000u | ((0x30u + (stage % 10u)) << 16) |
+-	    ((0x30u + (stage / 10u)) << 8) | 0x53u);  /* "S01\n" .. "S29\n" */
+-	__asm__ volatile(
+-		"movz	x10, #0\n\t"
+-		"movk	x10, #0x9200, lsl #16\n\t"
+-		"movz	x11, #0x4244\n\t"
+-		"movk	x11, #0x4347, lsl #16\n\t"    /* "DBGC" */
+-		"str	w11, [x10]\n\t"
+-		"str	wzr, [x10, #4]\n\t"
+-		"movz	x11, #0x0800\n\t"
+-		"str	w11, [x10, #8]\n\t"
+-		"mov	x10, %0\n\t"
+-		"mov	x11, %1\n\t"
+-		"str	x11, [x10]\n\t"
+-		"dc	cvac, x10\n\t"
+-		"dsb	sy"
+-		: : "r"(slot_pa), "r"(word) : "x10", "x11", "memory");
++	    ((0x30u + (stage / 10u)) << 8) | 0x53u);  /* "S01\n" .. "S90\n" */
++	a5_pmsg_write(32u + (stage & 0x3fu), word);
+ 	if (!a5_active || a5_quiet) {
+ 		return;
+ 	}
+@@ -156,15 +190,7 @@ a5_pmsg_panic_putc(char c)
+ 	if ((++nchar & 7u) != 0) {
+ 		return;
+ 	}
+-	uint64_t pa = 0x92004100ULL + ((91u + slot) << 4);
+-	uint64_t w = buf;
+-	__asm__ volatile(
+-		"mov\tx10, %0\n\t"
+-		"mov\tx11, %1\n\t"
+-		"str\tx11, [x10]\n\t"
+-		"dc\tcvac, x10\n\t"
+-		"dsb\tsy"
+-		: : "r"(pa), "r"(w) : "x10", "x11", "memory");
++	a5_pmsg_write(91u + slot, buf);
+ 	buf = 0;
+ 	slot++;
+ }
+@@ -172,28 +198,13 @@ a5_pmsg_panic_putc(char c)
+ void
+ sweet_early_panic(const char *fmt, va_list *args)
+ {
+-	if (!a5_active || a5_panicking) {
++	if (a5_panicking) {
+ 		return;
+ 	}
+ 	a5_panicking = 1;
+ 	uint64_t mpidr = __builtin_arm_rsr64("MPIDR_EL1");
+-	uint64_t mpa = 0x92004100ULL + (89u << 4);
+-	__asm__ volatile(
+-		"mov\tx10, %0\n\t"
+-		"mov\tx11, %1\n\t"
+-		"str\tx11, [x10]\n\t"
+-		"dc\tcvac, x10\n\t"
+-		"dsb\tsy"
+-		: : "r"(mpa), "r"(mpidr) : "x10", "x11", "memory");
+-	uint64_t pa = 0x92004100ULL + (90u << 4);
+-	uint64_t w = 0x0a434e50ULL;     /* "PNIC\n" */
+-	__asm__ volatile(
+-		"mov\tx10, %0\n\t"
+-		"mov\tx11, %1\n\t"
+-		"str\tx11, [x10]\n\t"
+-		"dc\tcvac, x10\n\t"
+-		"dsb\tsy"
+-		: : "r"(pa), "r"(w) : "x10", "x11", "memory");
++	a5_pmsg_write(89u, mpidr);
++	a5_pmsg_write(90u, 0x0a434e50ULL);     /* "PNIC\n" */
+ 	a5_string("A5 XNU PANIC: ");
+ 	va_list copy;
+ 	va_copy(copy, *args);
+diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
+index b282e55..9a4f286 100644
+--- a/osfmk/arm64/sweet_early.h
++++ b/osfmk/arm64/sweet_early.h
+@@ -13,6 +13,7 @@ void sweet_early_boot_args(const char *cmdline);
+ void sweet_early_panic(const char *fmt, va_list *args);
+ void sweet_early_relocate(uint64_t base);
+ void sweet_early_disable(void);
++void sweet_early_map_pmsg(uint64_t va);
+ #else
+ static inline void sweet_early_mark(unsigned int stage, const char *label)
+ {
+@@ -20,6 +21,7 @@ static inline void sweet_early_mark(unsigned int stage, const char *label)
+ 	(void)label;
+ }
+ static inline void sweet_early_disable(void) {}
++static inline void sweet_early_map_pmsg(uint64_t va) { (void)va; }
+ static inline void sweet_early_boot_args(const char *cmdline) { (void)cmdline; }
+ #endif
+ 
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index acc369f..9827ce5 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2777,6 +2777,10 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	}
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
+ 	sweet_early_mark(14, "early I/O page tables ready");
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++	sweet_early_map_pmsg(ml_io_map(0x92000000, 0x2000));
++	sweet_early_mark(61, "pmsg mapped after pmap_bootstrap");
++#endif
+ #endif
+ 
+ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index be59fdc..dca7595 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1014,6 +1014,7 @@ arm_init(
+ 	arm_vm_init(xmaxmem, args);
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
+ 	sweet_early_mark(15, "arm_vm_init returned");
++	sweet_early_mark(62, "post arm_vm_init");
+ #endif
+ 
+ 	if (debug_boot_arg) {
+@@ -1029,15 +1030,18 @@ arm_init(
+ 	/* Setup debugging output. */
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
+ 	sweet_early_mark(16, "calling serial_init");
++	sweet_early_mark(63, "before serial_init");
+ #endif
+ 	const unsigned int serial_exists = serial_init();
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
+ 	sweet_early_mark(19, "serial_init returned");
++	sweet_early_mark(64, "post serial_init");
+ #endif
+ 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
+ 	kprintf("kprintf initialized\n");
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
+ 	sweet_early_mark(20, "kprintf startup complete");
++	sweet_early_mark(65, "post kprintf init");
+ 	if (serial_exists) {
+ 		sweet_early_disable();
+ 	}
+@@ -1092,12 +1096,14 @@ arm_init(
+ #endif
+ #endif
+ 
++	sweet_early_mark(66, "before cpu_machine_idle_init");
+ 	cpu_machine_idle_init(TRUE);
+ 
+ 	PE_init_platform(TRUE, &BootCpuData);
+ 
+ 	/* Initialize the debug infrastructure system-wide and on the local core. */
+ 	pe_arm_debug_init_early(&BootCpuData);
++	sweet_early_mark(67, "after pe_arm_debug_init_early");
+ 
+ #if __arm64__
+ 	extern bool cpu_config_correct;
+@@ -1114,6 +1120,7 @@ arm_init(
+ #endif
+ 
+ 	cpu_timebase_init(TRUE);
++	sweet_early_mark(68, "after cpu_timebase_init");
+ 
+ #if KPERF
+ 	/* kptimer_curcpu_up() must be called after cpu_timebase_init */
+@@ -1144,6 +1151,7 @@ arm_init(
+ 	 * against string vulnerabilities
+ 	 */
+ 	__stack_chk_guard &= ~(0xFFULL << 8);
++	sweet_early_mark(69, "before machine_startup");
+ 	machine_startup(args);
+ }
+ 
