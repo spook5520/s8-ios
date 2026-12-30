@@ -1,0 +1,63 @@
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 610acab..4359d49 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -190,6 +190,15 @@ sweet_early_bootlog_mark(unsigned int code, unsigned int seq)
+ 	sweet_early_mark(71u + (seq % 20u), "kernel_bootstrap_log");
+ }
+ 
++/* Record the startup entry about to run: slot 87 = func offset from
++ * 0xfffffff007004000, slot 86 = subsystem. No allocation, no locks. */
++void
++sweet_early_startup_entry_mark(unsigned int subsystem, uint64_t func)
++{
++	a5_pmsg_write(86u, (uint64_t)subsystem);
++	a5_pmsg_write(87u, func & 0xfffffffULL);
++}
++
+ /* Mirror the panic text into pmsg slots 91..110 (8 bytes each) with a "PNIC\n" tag at slot 90. */
+ static void
+ a5_pmsg_panic_putc(char c)
+diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
+index eab6dd5..addec21 100644
+--- a/osfmk/arm64/sweet_early.h
++++ b/osfmk/arm64/sweet_early.h
+@@ -9,6 +9,7 @@
+ #if defined(SWEET)
+ void sweet_early_mark(unsigned int stage, const char *label);
+ void sweet_early_bootlog_mark(unsigned int code, unsigned int seq);
++void sweet_early_startup_entry_mark(unsigned int subsystem, uint64_t func);
+ void sweet_early_putc(char c);
+ void sweet_early_boot_args(const char *cmdline);
+ void sweet_early_panic(const char *fmt, va_list *args);
+@@ -22,6 +23,7 @@ static inline void sweet_early_mark(unsigned int stage, const char *label)
+ 	(void)label;
+ }
+ static inline void sweet_early_bootlog_mark(unsigned int code, unsigned int seq) { (void)code; (void)seq; }
++static inline void sweet_early_startup_entry_mark(unsigned int subsystem, uint64_t func) { (void)subsystem; (void)func; }
+ static inline void sweet_early_disable(void) {}
+ static inline void sweet_early_map_pmsg(uint64_t va) { (void)va; }
+ static inline void sweet_early_boot_args(const char *cmdline) { (void)cmdline; }
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index c247c85..47e4ef0 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -229,8 +229,10 @@ TUNABLE(int, serverperfmode, "serverperfmode", 0);
+ #include <arm64/sweet_early.h>
+ static unsigned int a5_bootlog_seq;
+ #define A5_BOOTLOG_MARK(code) sweet_early_bootlog_mark((code), a5_bootlog_seq++)
++#define A5_STARTUP_ENTRY(sub, fn) sweet_early_startup_entry_mark((sub), (uint64_t)(uintptr_t)(fn))
+ #else
+ #define A5_BOOTLOG_MARK(code) do {} while (0)
++#define A5_STARTUP_ENTRY(sub, fn) do {} while (0)
+ #endif
+ 
+ static inline void
+@@ -511,6 +513,7 @@ kernel_startup_initialize_upto(startup_subsystem_id_t upto)
+ #endif /* __BUILDING_XNU_LIB_UNITTEST__ */
+ 		startup_phase = cur->subsystem - 1;
+ 		kernel_startup_log(cur->subsystem);
++		A5_STARTUP_ENTRY(cur->subsystem, cur->func);
+ 		cur->func(cur->arg);
+ 		A5_BOOTLOG_MARK(3);
+ 		startup_entry_cur = ++cur;
