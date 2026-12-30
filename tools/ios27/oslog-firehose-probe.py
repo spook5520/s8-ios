@@ -73,18 +73,29 @@ def write_slot_words(code, tmp=10):
 
 
 def save_regs():
+    # 0x30-byte frame: [SP]=pre-call X10/X11, [SP,#0x10]=caller's X30,
+    # [SP,#0x20]=post-call X10/X11. Caller's X30 MUST be restored after BL,
+    # because BL overwrites X30 with the address of the next instruction.
     return [
-        0xD10083FF,                                      # SUB SP, SP, #0x20
+        0xD100C3FF,                                      # SUB SP, SP, #0x30
         0xA9000000 | (11 << 10) | (31 << 5) | 10,        # STP X10, X11, [SP]
         0xF9000800 | (31 << 5) | 30,                     # STR X30, [SP,#0x10]
     ]
 
 
-def restore_regs():
+def restore_pre():
     return [
         0xA9400000 | (11 << 10) | (31 << 5) | 10,        # LDP X10, X11, [SP]
-        0xF9400800 | (31 << 5) | 30,                     # LDR X30, [SP,#0x10]
-        0x910083FF,                                      # ADD SP, SP, #0x20
+    ]
+
+
+def post_probe(code):
+    return [
+        0xA9020000 | (11 << 10) | (31 << 5) | 10,        # STP X10, X11, [SP,#0x20]
+    ] + write_slot_words(code) + [
+        0xA9420000 | (11 << 10) | (31 << 5) | 10,        # LDP X10, X11, [SP,#0x20]
+        0xF9400800 | (31 << 5) | 30,                     # LDR X30, [SP,#0x10] (caller's LR)
+        0x9100C3FF,                                      # ADD SP, SP, #0x30
     ]
 
 
@@ -143,12 +154,12 @@ def main():
         if disp & (1 << 25):
             disp -= (1 << 26)
         target = site_va + disp * 4
-        pro = save_regs() + write_slot_words(pre) + restore_regs()
+        pro = save_regs() + write_slot_words(pre) + restore_pre()
         bl_va = kd[1] + cur + len(pro) * 4 - kd_fo
         body = pro + [
             bl(target - bl_va),
-        ] + save_regs() + write_slot_words(post) + restore_regs() + [
-            0xD65F03C0,                                  # RET -> site_va + 4
+        ] + post_probe(post) + [
+            0xD65F03C0,                                  # RET -> site_va + 4 (caller's X30)
         ]
         assert cur + len(body) * 4 <= pool_end, 'probe pool exhausted'
         tva = kd[1] + cur - kd_fo
