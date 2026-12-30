@@ -1,0 +1,89 @@
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -103,7 +103,7 @@
+  * 0x92004100 + (32 + stage) * 16 under one 2 KiB DBGC record, before the
+  * quiet-boot check so it works without -v. Bootstrap TTBR0 maps
+  * 0x92000000 VA=PA while TTBR0 is live. No stack or locks; x10-x11 only. */
+-	if (stage > 9 && (stage < 21 || stage > 29)) {
++	if (stage > 60 || (stage > 9 && stage < 21)) {
+ 		return;
+ 	}
+ 	uint64_t slot_pa = 0x92004100ULL + ((uint64_t)(32u + (stage & 0x3fu)) << 4);
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -894,7 +894,9 @@
+ 	/*
+ 	 * Initialize the timer callout world
+ 	 */
++	sweet_early_mark(30, "before timer_call_init");
+ 	timer_call_init();
++	sweet_early_mark(31, "timer_call_init done");
+ 
+ 	cpu_init();
+ 
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -49,6 +49,7 @@
+ #include <arm/machine_cpu.h>
+ #include <arm/rtclock.h>
+ #include <arm64/proc_reg.h>
++#include <arm64/sweet_early.h>
+ #include <mach/processor_info.h>
+ #include <vm/pmap.h>
+ #include <vm/vm_kern_xnu.h>
+@@ -709,16 +710,20 @@
+ 	arm_cpu_info_t *cpu_info_p;
+ 
+ 	assert(exception_stack_pointer() != 0);
++	sweet_early_mark(32, "cpu_init: entry");
+ 
+ 	if (cdp->cpu_type != CPU_TYPE_ARM64) {
+ 		cdp->cpu_type = CPU_TYPE_ARM64;
+ 
+ 		timer_call_queue_init(&cdp->rtclock_timer.queue);
++		sweet_early_mark(33, "cpu_init: rtclock queue");
+ 		cdp->rtclock_timer.deadline = EndOfAllTime;
+ 
+ 		if (cdp == &BootCpuData) {
+ 			do_cpuid();
++			sweet_early_mark(34, "cpu_init: do_cpuid");
+ 			do_mvfpid();
++			sweet_early_mark(35, "cpu_init: do_mvfpid");
+ 		} else {
+ 			/*
+ 			 * We initialize non-boot CPUs here; the boot CPU is
+@@ -728,9 +733,11 @@
+ 		}
+ 
+ 		do_cacheid();
++		sweet_early_mark(36, "cpu_init: do_cacheid");
+ 
+ 		/* ARM_SMP: Assuming identical cpu */
+ 		do_debugid();
++		sweet_early_mark(37, "cpu_init: do_debugid");
+ 
+ 		cpu_info_p = cpuid_info();
+ 
+@@ -760,9 +767,11 @@
+ 	cdp->cpu_stat.pmi_cnt_wake = 0;
+ #endif /* CONFIG_CPU_COUNTERS */
+ 	cdp->cpu_running = TRUE;
++	sweet_early_mark(39, "cpu_init: cpu_running");
+ 	cdp->cpu_sleep_token_last = cdp->cpu_sleep_token;
+ 	cdp->cpu_sleep_token = 0x0UL;
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_early_mark(38, "cpu_init: before ucache");
+ 	sweet_ucache_cpu_init();        /* sweetucache: this core traps EL0's cache maintenance (sweet_ucache.h) */
+ #endif
+ 
+@@ -773,6 +782,7 @@
+ 	 */
+ 	cpc_cpu_transition(CPC_CPU_ONLINE, cdp);
+ #endif /* CONFIG_CPU_COUNTERS */
++	sweet_early_mark(40, "cpu_init: return");
+ }
+ 
+ void
