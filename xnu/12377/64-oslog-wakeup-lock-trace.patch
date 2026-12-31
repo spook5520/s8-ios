@@ -1,0 +1,116 @@
+diff --git a/bsd/kern/subr_log.c b/bsd/kern/subr_log.c
+index 0897ff6..8ae85f5 100644
+--- a/bsd/kern/subr_log.c
++++ b/bsd/kern/subr_log.c
+@@ -374,18 +374,26 @@ logwakeup(void)
+ void
+ oslogwakeup(void)
+ {
++	/* 12377 oslog trace: slot 91 breadcrumbs, is this wakeup reached at all */
++	sweet_early_trace(91, 0x1901);
+ 	if (!oslog_is_safe()) {
++		sweet_early_trace(91, 0x1902);
+ 		return;
+ 	}
+ 
++	sweet_early_trace(91, 0x1903);
+ 	bsd_log_lock_safe();
++	sweet_early_trace(91, 0x1904);
+ 	if (!oslog_open) {
+ 		bsd_log_unlock();
++		sweet_early_trace(91, 0x1905);
+ 		return;
+ 	}
+ 	selwakeup(&oslogsoftc.sc_selp);
+ 	os_log_wakeup = true;
++	sweet_early_trace(91, 0x1906);
+ 	bsd_log_unlock();
++	sweet_early_trace(91, 0x1907);
+ }
+ 
+ /*ARGSUSED*/
+diff --git a/libkern/os/log.c b/libkern/os/log.c
+index 345047e..3184d73 100644
+--- a/libkern/os/log.c
++++ b/libkern/os/log.c
+@@ -1010,6 +1010,10 @@ firehose_trace_finish(firehose_tracepoint_t ft, firehose_tracepoint_id_u ftid)
+ 	sweet_early_trace(103, 0x1601);
+ 	if (__probable(oslog_boot_done)) {
+ 		sweet_early_trace(103, 0x1602);
++		/* 12377 oslog trace: the chunk header (fc_pos) the flush will
++		 * decrement, and the ftid, before the prebuilt flush runs. */
++		sweet_early_trace(104, *(volatile uint64_t *)((uintptr_t)ft & ~0xfffull));
++		sweet_early_trace(105, ftid.ftid_value);
+ 		__firehose_buffer_tracepoint_flush(ft, ftid);
+ 		sweet_early_trace(103, 0x1603);
+ 	} else {
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 7fa53ce..3fecc8c 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -199,11 +199,11 @@ sweet_early_startup_entry_mark(unsigned int subsystem, uint64_t func)
+ 	a5_pmsg_write(87u, func & 0xfffffffULL);
+ }
+ 
+-/* Private diagnostic slots 116..127 for the OSLOG/firehose bring-up. */
++/* Private diagnostic slots 91..111 for the OSLOG/firehose bring-up. */
+ void
+ sweet_early_trace(unsigned int slot, uint64_t word)
+ {
+-	if (slot >= 96u && slot < 112u) {
++	if (slot >= 91u && slot < 112u) {
+ 		a5_pmsg_write(slot, word);
+ 	}
+ }
+diff --git a/osfmk/kern/printf.c b/osfmk/kern/printf.c
+index 2fc6931..638449e 100644
+--- a/osfmk/kern/printf.c
++++ b/osfmk/kern/printf.c
+@@ -156,6 +156,7 @@
+ 
+ #include <debug.h>
+ #include <mach_kdp.h>
++#include <stdint.h>
+ #include <mach/boolean.h>
+ #include <kern/cpu_number.h>
+ #include <kern/thread.h>
+@@ -802,6 +803,9 @@ bool bsd_log_lock(bool);
+ void bsd_log_lock_safe(void);
+ void bsd_log_unlock(void);
+ 
++/* 12377 oslog trace: which stage of the log lock blocks (pmsg slot 92). */
++extern void sweet_early_trace(unsigned int slot, uint64_t word);
++
+ /*
+  * Locks OS log lock and returns true if successful, false otherwise. Locking
+  * always succeeds in a safe context but may block. Locking in an unsafe context
+@@ -818,6 +822,7 @@ void bsd_log_unlock(void);
+ bool
+ bsd_log_lock(bool safe)
+ {
++	sweet_early_trace(92, 0x1A00u | (safe ? 1u : 0u));
+ 	if (!safe) {
+ 		assert(!oslog_is_safe());
+ #if defined(__x86_64__)
+@@ -831,6 +836,7 @@ bsd_log_lock(bool safe)
+ #else
+ 	lck_ticket_lock(&log_lock, &log_lock_grp);
+ #endif /* __x86_64__ */
++	sweet_early_trace(92, 0x1A02u);
+ 	return true;
+ }
+ 
+@@ -847,11 +853,13 @@ bsd_log_lock_safe(void)
+ void
+ bsd_log_unlock(void)
+ {
++	sweet_early_trace(92, 0x1A03u);
+ #if defined(__x86_64__)
+ 	simple_unlock(&log_lock);
+ #else
+ 	lck_ticket_unlock(&log_lock);
+ #endif /* __x86_64__ */
++	sweet_early_trace(92, 0x1A04u);
+ }
+ 
+ void
