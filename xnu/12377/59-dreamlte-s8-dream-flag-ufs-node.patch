@@ -1,0 +1,69 @@
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -445,7 +445,9 @@
+ 	uint32_t on = 0, mask = 0xffffffffu, cap_mb = 0;
+ 
+ 	char dlp[24] = "";
+-	hakios_dream = PE_parse_boot_arg_str("loader_platform", dlp, sizeof(dlp)) && strcmp(dlp, "dream2lte") == 0;
++	/* Both Galaxies of the 8895 family take this machine layer: the S8+ (dream2lte) and the S8 (dreamlte). */
++	hakios_dream = PE_parse_boot_arg_str("loader_platform", dlp, sizeof(dlp)) &&
++	    (strcmp(dlp, "dream2lte") == 0 || strcmp(dlp, "dreamlte") == 0);
+ 	if (!PE_parse_boot_argn("extra_ram", &on, sizeof(on)) || on == 0) {
+ 		return;
+ 	}
+diff --git a/bsd/dev/herolte_ufs.c b/bsd/dev/herolte_ufs.c
+--- a/bsd/dev/herolte_ufs.c
++++ b/bsd/dev/herolte_ufs.c
+@@ -1190,6 +1190,25 @@
+ }
+ #endif
+ 
++/*
++ * The UFS node's name is the board's: the S8 (dreamlte) has /dreamlte-ufs, the S8+ (dream2lte) and this driver's
++ * other boards answer to /herolte-ufs. The name is not ours to assume: ask the device tree which of them is there.
++ */
++static bool
++herolte_ufs_dt_node(DTEntry *node, uintptr_t const **reg, unsigned int *size)
++{
++	static char const *const names[] = { "/dreamlte-ufs", "/dream2lte-ufs", "/herolte-ufs" };
++
++	for (unsigned int i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++		if (SecureDTLookupEntry(NULL, names[i], node) == kSuccess &&
++		    SecureDTGetProperty(*node, "reg", (void const **)reg, size) == kSuccess &&
++		    *size >= 2 * sizeof(uintptr_t)) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ static int
+ herolte_ufs_init(void)
+ {
+@@ -1199,10 +1218,8 @@
+ 	char want[64] = "USERDATA";
+ 	int error;
+ 
+-	if (SecureDTLookupEntry(NULL, "/herolte-ufs", &node) != kSuccess ||
+-	    SecureDTGetProperty(node, "reg", (void const **)&reg, &size) != kSuccess ||
+-	    size < 2 * sizeof(uintptr_t)) {
+-		printf("HEROLTE UFS: no /herolte-ufs node in the device tree\n");
++	if (!herolte_ufs_dt_node(&node, &reg, &size)) {
++		printf("HEROLTE UFS: no dreamlte-ufs or herolte-ufs node in the device tree\n");
+ 		return ENXIO;
+ 	}
+ 	PE_parse_boot_argn("ufsroot", want, sizeof(want));
+@@ -1300,10 +1317,8 @@
+ 	uintptr_t const *reg = NULL;
+ 	unsigned int size = 0;
+ 
+-	if (SecureDTLookupEntry(NULL, "/herolte-ufs", &node) != kSuccess ||
+-	    SecureDTGetProperty(node, "reg", (void const **)&reg, &size) != kSuccess ||
+-	    size < 2 * sizeof(uintptr_t)) {
+-		printf("HEROLTE UFS: probe: no /herolte-ufs node\n");
++	if (!herolte_ufs_dt_node(&node, &reg, &size)) {
++		printf("HEROLTE UFS: probe: no dreamlte-ufs or herolte-ufs node\n");
+ 		return;
+ 	}
+ 	if (!su.regs) {
