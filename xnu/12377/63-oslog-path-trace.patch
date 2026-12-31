@@ -1,0 +1,279 @@
+diff --git a/bsd/kern/subr_log_stream.c b/bsd/kern/subr_log_stream.c
+index c5a4009..62bb3db 100644
+--- a/bsd/kern/subr_log_stream.c
++++ b/bsd/kern/subr_log_stream.c
+@@ -40,6 +40,7 @@
+ #include <machine/simple_lock.h>
+ #include <os/log_private.h>
+ #include <pexpert/pexpert.h>
++extern void sweet_early_trace(unsigned int slot, uint64_t word);
+ #include <sys/conf.h>
+ #include <sys/ioctl.h>
+ #include <sys/param.h>
+@@ -801,6 +802,7 @@ void
+ oslog_stream(bool is_metadata, firehose_tracepoint_id_u ftid, uint64_t stamp,
+     const void *data, size_t datalen)
+ {
++	sweet_early_trace(103, 0x1701);
+ 	if (!log_stream.ls_enabled) {
+ 		counter_inc(&oslog_s_dropped_msgcount);
+ 		return;
+@@ -810,6 +812,7 @@ oslog_stream(bool is_metadata, firehose_tracepoint_id_u ftid, uint64_t stamp,
+ 		counter_inc(&oslog_s_dropped_msgcount);
+ 		return;
+ 	}
++	sweet_early_trace(103, 0x1702);
+ 
+ 	if (__improbable(is_metadata)) {
+ 		counter_inc(&oslog_s_metadata_msgcount);
+@@ -822,11 +825,15 @@ oslog_stream(bool is_metadata, firehose_tracepoint_id_u ftid, uint64_t stamp,
+ 		return;
+ 	}
+ 
++	sweet_early_trace(103, 0x1703);
+ 	log_stream_msg_t msg;
+ 	size_t msg_size = log_stream_msg_make(&msg, ftid, stamp, datalen);
++	sweet_early_trace(104, (uint64_t)msg_size);
++	sweet_early_trace(103, 0x1704);
+ 
+ 	log_stream_session_t session;
+ 	log_session_start(&log_stream, msg_size, &session);
++	sweet_early_trace(103, 0x1705);
+ 
+ 	// Check again, the state may have changed.
+ 	if (!log_session_stream(&session)->ls_enabled) {
+@@ -834,10 +841,14 @@ oslog_stream(bool is_metadata, firehose_tracepoint_id_u ftid, uint64_t stamp,
+ 		counter_inc(&oslog_s_dropped_msgcount);
+ 		return;
+ 	}
++	sweet_early_trace(103, 0x1706);
+ 
+ 	log_session_store(&session, &msg, data);
++	sweet_early_trace(103, 0x1707);
+ 	log_session_finish(&session);
++	sweet_early_trace(103, 0x1708);
+ 	log_stream_si_wakeup(&log_stream_si);
++	sweet_early_trace(103, 0x1709);
+ }
+ 
+ int
+diff --git a/libkern/os/log.c b/libkern/os/log.c
+index 419f656..345047e 100644
+--- a/libkern/os/log.c
++++ b/libkern/os/log.c
+@@ -12,6 +12,7 @@
+ #include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
++extern void sweet_early_trace(unsigned int slot, uint64_t word);
+ 
+ #include <vm/vm_kern_xnu.h>
+ #include <mach/vm_statistics.h>
+@@ -723,11 +724,14 @@ static void
+ _os_log_to_log_internal(uint16_t sid, os_log_type_t type, const char *fmt, va_list args,
+     uint64_t ts, void *addr, void *dso, bool driverKit)
+ {
++	sweet_early_trace(103, 0x1201);
+ 	dso = resolve_dso(fmt, dso, addr, driverKit);
++	sweet_early_trace(104, (uint64_t)(uintptr_t)dso);
+ 	if (__improbable(!dso)) {
+ 		counter_inc(&oslog_p_unresolved_kc_msgcount);
+ 		return;
+ 	}
++	sweet_early_trace(103, 0x1202);
+ 
+ 	firehose_tracepoint_flags_t flags = firehose_ftid_flags(dso, driverKit);
+ 	if (sid != 0) {
+@@ -741,6 +745,8 @@ _os_log_to_log_internal(uint16_t sid, os_log_type_t type, const char *fmt, va_li
+ 	firehose_tracepoint_id_u ftid = {
+ 		.ftid_value = firehose_ftid(type, fmt, flags, dso, addr, driverKit)
+ 	};
++	sweet_early_trace(104, (uint64_t)ftid.ftid_value);
++	sweet_early_trace(103, 0x1203);
+ 
+ 	__attribute__((uninitialized, aligned(8)))
+ 	uint8_t buffer[OS_LOG_BUFFER_MAX_SIZE];
+@@ -753,21 +759,29 @@ _os_log_to_log_internal(uint16_t sid, os_log_type_t type, const char *fmt, va_li
+ 		os_log_context_free(&ctx);
+ 		return;
+ 	}
++	sweet_early_trace(103, 0x1204);
+ 
+ 	log_payload_s log;
+ 	log_payload_init(&log, firehose_stream(type), ftid, ts, ctx.ctx_content_sz, ctx.ctx_content_sz);
++	sweet_early_trace(105, (uint64_t)ctx.ctx_content_sz);
++	sweet_early_trace(103, 0x1205);
+ 
+-	if (!log_queue_log(&log, ctx.ctx_buffer, true)) {
++	bool lqr = log_queue_log(&log, ctx.ctx_buffer, true);
++	sweet_early_trace(104, (uint64_t)(uintptr_t)lqr);
++	sweet_early_trace(103, 0x1206);
++	if (!lqr) {
+ 		counter_inc(&oslog_p_dropped_msgcount);
+ 	}
+ 
+ 	os_log_context_free(&ctx);
++	sweet_early_trace(103, 0x1207);
+ }
+ 
+ static void
+ _os_log_with_args_internal(os_log_t oslog, os_log_type_t type, const char *fmt,
+     va_list args, uint64_t ts, void *addr, void *dso, bool driverKit, bool addcr)
+ {
++	sweet_early_trace(103, 0x1101);
+ 	counter_inc(&oslog_p_total_msgcount);
+ 
+ 	if (oslog == OS_LOG_DISABLED) {
+@@ -785,13 +799,18 @@ _os_log_with_args_internal(os_log_t oslog, os_log_type_t type, const char *fmt,
+ 	bool logging = !os_log_turned_off();
+ 
+ 	if (oslog != &_os_log_replay) {
++		sweet_early_trace(103, 0x1102);
+ 		_os_log_to_msgbuf_internal(fmt, args, ts, safe, logging, addcr);
+ 	}
++	sweet_early_trace(104, (uint64_t)(uintptr_t)safe);
++	sweet_early_trace(105, (uint64_t)(uintptr_t)logging);
++	sweet_early_trace(103, 0x1103);
+ 
+ 	if (safe && logging) {
+ 		const uint16_t sid = oslog->ol_subsystem.ols_id;
+ 		_os_log_to_log_internal(sid, type, fmt, args, ts, addr, dso, driverKit);
+ 	}
++	sweet_early_trace(103, 0x1104);
+ }
+ 
+ __attribute__((noinline, not_tail_called)) void
+@@ -935,6 +954,7 @@ os_log_coprocessor(void *buff, uint64_t buff_len, os_log_type_t type,
+ static inline firehose_tracepoint_t
+ firehose_trace_start(const log_payload_s *lp, uint8_t **ft_priv_data)
+ {
++	sweet_early_trace(103, 0x1501);
+ 	uint16_t priv_data_size = (uint16_t)log_payload_priv_data_size(lp);
+ 	uint16_t pub_data_size = (uint16_t)lp->lp_pub_data_size;
+ 
+@@ -944,18 +964,27 @@ firehose_trace_start(const log_payload_s *lp, uint8_t **ft_priv_data)
+ 
+ 	assert3u(offsetof(struct firehose_tracepoint_s, ft_data) +
+ 	    pub_data_size + priv_data_size, <=, sizeof(((firehose_chunk_t)0)->fc_data));
++	sweet_early_trace(104, ((uint64_t)pub_data_size << 16) | priv_data_size);
++	sweet_early_trace(105, (uint64_t)lp->lp_stream);
++	sweet_early_trace(103, 0x1502);
+ 
++	sweet_early_trace(103, 0x1503);
+ 	firehose_tracepoint_t ft = __firehose_buffer_tracepoint_reserve(lp->lp_timestamp,
+ 	    lp->lp_stream, pub_data_size, priv_data_size, ft_priv_data);
++	sweet_early_trace(104, (uint64_t)(uintptr_t)ft);
++	sweet_early_trace(103, 0x1504);
+ 
+ 	if (fastpath(ft)) {
+ 		oslog_boot_done = true;
++		sweet_early_trace(103, 0x1505);
+ 		return ft;
+ 	}
+ 
+ 	if (fastpath(oslog_boot_done)) {
++		sweet_early_trace(103, 0x1506);
+ 		return 0;
+ 	}
++	sweet_early_trace(103, 0x1507);
+ 
+ 	/*
+ 	 * Early boot logging when kernel logging is up and running but logd is
+@@ -978,10 +1007,15 @@ firehose_trace_start(const log_payload_s *lp, uint8_t **ft_priv_data)
+ static inline void
+ firehose_trace_finish(firehose_tracepoint_t ft, firehose_tracepoint_id_u ftid)
+ {
++	sweet_early_trace(103, 0x1601);
+ 	if (__probable(oslog_boot_done)) {
++		sweet_early_trace(103, 0x1602);
+ 		__firehose_buffer_tracepoint_flush(ft, ftid);
++		sweet_early_trace(103, 0x1603);
+ 	} else {
++		sweet_early_trace(103, 0x1610);
+ 		firehose_chunk_tracepoint_end(&firehose_boot_chunk, ft, ftid);
++		sweet_early_trace(103, 0x1611);
+ 	}
+ }
+ 
+@@ -1040,12 +1074,18 @@ log_stats_update_saved(firehose_stream_t stream)
+ static inline firehose_tracepoint_id_t
+ firehose_trace(const log_payload_s *lp, const uint8_t *lp_data)
+ {
++	sweet_early_trace(103, 0x1401);
+ 	uint8_t *ft_priv_data = NULL;
+ 	firehose_tracepoint_t ft = firehose_trace_start(lp, &ft_priv_data);
++	sweet_early_trace(104, (uint64_t)(uintptr_t)ft);
++	sweet_early_trace(103, 0x1402);
+ 
+ 	if (fastpath(ft)) {
++		sweet_early_trace(103, 0x1403);
+ 		firehose_trace_save_payload(lp, lp_data, ft, ft_priv_data);
++		sweet_early_trace(103, 0x1404);
+ 		firehose_trace_finish(ft, lp->lp_ftid);
++		sweet_early_trace(103, 0x1405);
+ 		log_stats_update_saved(lp->lp_stream);
+ 		return lp->lp_ftid.ftid_value;
+ 	}
+@@ -1104,11 +1144,16 @@ os_log_coprocessor_register_with_type(const char *uuid, const char *file_path, o
+ bool
+ log_payload_send(log_payload_t lp, const void *lp_data, bool use_stream)
+ {
++	sweet_early_trace(103, 0x1301);
+ 	if (use_stream) {
+ 		bool is_metadata = (lp->lp_stream == firehose_stream_metadata);
+ 		oslog_stream(is_metadata, lp->lp_ftid, lp->lp_timestamp, lp_data, lp->lp_data_size);
+ 	}
+-	return firehose_trace(lp, lp_data) != 0;
++	sweet_early_trace(103, 0x1302);
++	firehose_tracepoint_id_t ftidr = firehose_trace(lp, lp_data);
++	sweet_early_trace(104, (uint64_t)ftidr);
++	sweet_early_trace(103, 0x1303);
++	return ftidr != 0;
+ }
+ 
+ void
+diff --git a/libkern/os/log_queue.c b/libkern/os/log_queue.c
+index 5c81e66..c774bf4 100644
+--- a/libkern/os/log_queue.c
++++ b/libkern/os/log_queue.c
+@@ -32,6 +32,7 @@
+ #include <sys/queue.h>
+ #include <vm/vm_kern.h>
+ #include <sys/sysctl.h>
++extern void sweet_early_trace(unsigned int slot, uint64_t word);
+ 
+ #include "log_queue.h"
+ #include "log_mem.h"
+@@ -756,21 +757,31 @@ STARTUP(OSLOG, STARTUP_RANK_SECOND, oslog_init_log_queues);
+ bool
+ log_queue_log(log_payload_t lp, const void *lp_data, bool stream)
+ {
++	sweet_early_trace(103, 0x1801);
+ 	assert(lp);
+ 	assert(oslog_is_safe() || startup_phase < STARTUP_SUB_EARLY_BOOT);
+ 
+ 	counter_inc(&log_queue_cnt_received);
+ 
+-	if (log_payload_send(lp, lp_data, stream)) {
++	sweet_early_trace(103, 0x1802);
++	bool lps = log_payload_send(lp, lp_data, stream);
++	sweet_early_trace(104, (uint64_t)(uintptr_t)lps);
++	sweet_early_trace(103, 0x1803);
++	if (lps) {
+ 		counter_inc(&log_queue_cnt_sent);
++		sweet_early_trace(103, 0x1804);
+ 		log_queue_dispatch();
++		sweet_early_trace(103, 0x1805);
+ 		return true;
+ 	}
+ 	counter_inc(&log_queue_cnt_rejected_fh);
++	sweet_early_trace(103, 0x1806);
+ 
+ 	if (!log_queue_add(lp, lp_data)) {
++		sweet_early_trace(103, 0x1807);
+ 		return false;
+ 	}
++	sweet_early_trace(103, 0x1808);
+ 
+ 	return true;
+ }
