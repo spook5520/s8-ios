@@ -29,21 +29,6 @@ index 0897ff6..8ae85f5 100644
  }
  
  /*ARGSUSED*/
-diff --git a/libkern/os/log.c b/libkern/os/log.c
-index 345047e..3184d73 100644
---- a/libkern/os/log.c
-+++ b/libkern/os/log.c
-@@ -1010,6 +1010,10 @@ firehose_trace_finish(firehose_tracepoint_t ft, firehose_tracepoint_id_u ftid)
- 	sweet_early_trace(103, 0x1601);
- 	if (__probable(oslog_boot_done)) {
- 		sweet_early_trace(103, 0x1602);
-+		/* 12377 oslog trace: the chunk header (fc_pos) the flush will
-+		 * decrement, and the ftid, before the prebuilt flush runs. */
-+		sweet_early_trace(104, *(volatile uint64_t *)((uintptr_t)ft & ~0xfffull));
-+		sweet_early_trace(105, ftid.ftid_value);
- 		__firehose_buffer_tracepoint_flush(ft, ftid);
- 		sweet_early_trace(103, 0x1603);
- 	} else {
 diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
 index 7fa53ce..3fecc8c 100644
 --- a/osfmk/arm64/sweet_early.c
