@@ -1,0 +1,168 @@
+diff --git a/bsd/kern/subr_log.c b/bsd/kern/subr_log.c
+index 7cbd041..3d11667 100644
+--- a/bsd/kern/subr_log.c
++++ b/bsd/kern/subr_log.c
+@@ -78,6 +78,7 @@
+ 
+ #include <os/log_private.h>
+ #include <sys/ioctl.h>
++#include <arm64/sweet_early.h>
+ #include <sys/msgbuf.h>
+ #include <sys/file_internal.h>
+ #include <sys/errno.h>
+@@ -506,41 +507,70 @@ __startup_func
+ static void
+ oslog_init_firehose(void)
+ {
++	sweet_early_trace(120, 0x100);
+ 	printf("OSLOG-FH: enter\n");
++	sweet_early_trace(120, 0x101);
+ 	if (os_log_disabled()) {
++		sweet_early_trace(120, 0x1F0);
+ 		printf("Firehose disabled: Logging disabled by ATM\n");
+ 		return;
+ 	}
++	sweet_early_trace(120, 0x102);
+ 
+ 	if (!PE_parse_boot_argn("firehose_chunk_count", &__firehose_buffer_kernel_chunk_count, sizeof(__firehose_buffer_kernel_chunk_count))) {
+ 		__firehose_buffer_kernel_chunk_count = FIREHOSE_BUFFER_KERNEL_DEFAULT_CHUNK_COUNT;
+ 	}
++	sweet_early_trace(121, __firehose_buffer_kernel_chunk_count);
++	sweet_early_trace(120, 0x103);
+ 	if (!PE_parse_boot_argn("firehose_io_pages", &__firehose_num_kernel_io_pages, sizeof(__firehose_num_kernel_io_pages))) {
+ 		__firehose_num_kernel_io_pages = FIREHOSE_BUFFER_KERNEL_DEFAULT_IO_PAGES;
+ 	}
++	sweet_early_trace(121, ((uint64_t)__firehose_num_kernel_io_pages << 32) | __firehose_buffer_kernel_chunk_count);
++	sweet_early_trace(120, 0x104);
+ 	if (!__firehose_kernel_configuration_valid(__firehose_buffer_kernel_chunk_count, __firehose_num_kernel_io_pages)) {
++		sweet_early_trace(120, 0x1F1);
+ 		printf("illegal firehose configuration %u/%u, using defaults\n", __firehose_buffer_kernel_chunk_count, __firehose_num_kernel_io_pages);
++		sweet_early_trace(120, 0x1F2);
+ 		__firehose_buffer_kernel_chunk_count = FIREHOSE_BUFFER_KERNEL_DEFAULT_CHUNK_COUNT;
+ 		__firehose_num_kernel_io_pages = FIREHOSE_BUFFER_KERNEL_DEFAULT_IO_PAGES;
+ 	}
++	sweet_early_trace(122, ((uint64_t)__firehose_num_kernel_io_pages << 32) | __firehose_buffer_kernel_chunk_count);
+ 	vm_size_t size = __firehose_buffer_kernel_chunk_count * FIREHOSE_CHUNK_SIZE;
+ 
++	sweet_early_trace(120, 0x105);
+ 	printf("OSLOG-FH: cfg chunks=%u io=%u size=%llu\n",
+ 	    __firehose_buffer_kernel_chunk_count, __firehose_num_kernel_io_pages, (uint64_t)size);
++	sweet_early_trace(120, 0x106);
+ 	{
+-		kern_return_t fhkr = kmem_alloc(kernel_map, &kernel_firehose_addr, size + ptoa(2),
++		kern_return_t fhkr;
++
++		sweet_early_trace(120, 0x107);
++		fhkr = kmem_alloc(kernel_map, &kernel_firehose_addr, size + ptoa(2),
+ 		    KMA_NOFAIL | KMA_PERMANENT | KMA_GUARD_FIRST | KMA_GUARD_LAST |
+ 		    KMA_DATA_SHARED | KMA_ZERO, VM_KERN_MEMORY_LOG);
++		sweet_early_trace(123, (uint64_t)(uint32_t)fhkr);
++		sweet_early_trace(124, (uint64_t)kernel_firehose_addr);
++		sweet_early_trace(120, 0x108);
++		sweet_early_trace(120, 0x109);
+ 		printf("OSLOG-FH: kmem_alloc kr=%d addr=%p\n", fhkr, (void *)(uintptr_t)kernel_firehose_addr);
++		sweet_early_trace(120, 0x10A);
+ 	}
+ 
+ 	kernel_firehose_addr += PAGE_SIZE;
+ 	/* register buffer with firehose */
++	sweet_early_trace(120, 0x10B);
+ 	kernel_firehose_addr = (vm_offset_t)__firehose_buffer_create((size_t *) &size);
++	sweet_early_trace(125, (uint64_t)kernel_firehose_addr);
++	sweet_early_trace(126, (uint64_t)size);
++	sweet_early_trace(120, 0x10C);
+ 
++	sweet_early_trace(120, 0x10D);
+ 	printf("OSLOG-FH: create ret=%p size=%llu\n", (void *)(uintptr_t)kernel_firehose_addr, (uint64_t)size);
++	sweet_early_trace(120, 0x10E);
++	sweet_early_trace(120, 0x10F);
+ 	printf("Firehose configured: %u chunks, %u io pages\n",
+ 	    __firehose_buffer_kernel_chunk_count, __firehose_num_kernel_io_pages);
++	sweet_early_trace(120, 0x110);
+ }
+ STARTUP(OSLOG, STARTUP_RANK_SECOND, oslog_init_firehose);
+ 
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index d56f70d..599961a 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -199,6 +199,15 @@ sweet_early_startup_entry_mark(unsigned int subsystem, uint64_t func)
+ 	a5_pmsg_write(87u, func & 0xfffffffULL);
+ }
+ 
++/* Private diagnostic slots 116..127 for the OSLOG/firehose bring-up. */
++void
++sweet_early_trace(unsigned int slot, uint64_t word)
++{
++	if (slot >= 116u && slot < 128u) {
++		a5_pmsg_write(slot, word);
++	}
++}
++
+ /* SMP bring-up diagnostics from SweetCPU (osfmk/arm64/sweet_early.h): up to
+  * 8 raw 64-bit words in the free slots 76..83, so the next pmsg dump shows
+  * the CPU_ON results and PMU state even if the kernel then panics. */
+diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
+index 4f6bf1d..c869352 100644
+--- a/osfmk/arm64/sweet_early.h
++++ b/osfmk/arm64/sweet_early.h
+@@ -10,6 +10,7 @@
+ void sweet_early_mark(unsigned int stage, const char *label);
+ void sweet_early_bootlog_mark(unsigned int code, unsigned int seq);
+ void sweet_early_startup_entry_mark(unsigned int subsystem, uint64_t func);
++void sweet_early_trace(unsigned int slot, uint64_t word);
+ void sweet_early_smp_mark(unsigned int i, uint64_t value);
+ void sweet_early_putc(char c);
+ void sweet_early_boot_args(const char *cmdline);
+@@ -25,6 +26,7 @@ static inline void sweet_early_mark(unsigned int stage, const char *label)
+ }
+ static inline void sweet_early_bootlog_mark(unsigned int code, unsigned int seq) { (void)code; (void)seq; }
+ static inline void sweet_early_startup_entry_mark(unsigned int subsystem, uint64_t func) { (void)subsystem; (void)func; }
++static inline void sweet_early_trace(unsigned int slot, uint64_t word) { (void)slot; (void)word; }
+ static inline void sweet_early_smp_mark(unsigned int i, uint64_t value) { (void)i; (void)value; }
+ static inline void sweet_early_disable(void) {}
+ static inline void sweet_early_map_pmsg(uint64_t va) { (void)va; }
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index 409dae6..42e089f 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -501,10 +501,14 @@ kernel_startup_initialize_upto(startup_subsystem_id_t upto)
+ 
+ 	if (upto == STARTUP_SUB_OSLOG) {
+ 		size_t sn = (size_t)(startup_entries_end - startup_entries);
++		sweet_early_trace(116, 0xA001);
++		sweet_early_trace(117, (uint64_t)(cur - startup_entries));
++		sweet_early_trace(118, (uint64_t)sn);
+ 		printf("OSLOG-WALK: at OSLOG n=%lu first=%u/%u last=%u/%u cur=%lu\n", (unsigned long)sn,
+ 		    startup_entries[0].subsystem, startup_entries[0].rank,
+ 		    startup_entries[sn - 1].subsystem, startup_entries[sn - 1].rank,
+ 		    (unsigned long)(cur - startup_entries));
++		sweet_early_trace(116, 0xA002);
+ 	}
+ 
+ 	while (cur < startup_entries_end && cur->subsystem <= upto) {
+@@ -523,13 +527,24 @@ kernel_startup_initialize_upto(startup_subsystem_id_t upto)
+ 		kernel_startup_log(cur->subsystem);
+ 		A5_STARTUP_ENTRY(cur->subsystem, cur->func);
+ 		if (cur->subsystem == STARTUP_SUB_OSLOG) {
++			sweet_early_trace(117, (uint64_t)(cur - startup_entries));
++			sweet_early_trace(118, (uint64_t)(uintptr_t)cur->func);
++			sweet_early_trace(116, 0xB001);
+ 			kprintf("OSLOG-WALK: upto=%u rank=%u func=%p\n", (unsigned)upto, (unsigned)cur->rank, cur->func);
++			sweet_early_trace(116, 0xB002);
+ 		}
+ 		cur->func(cur->arg);
++		if (cur->subsystem == STARTUP_SUB_OSLOG) {
++			sweet_early_trace(119, (uint64_t)(cur - startup_entries));
++			sweet_early_trace(116, 0xB101);
++		}
+ 		A5_BOOTLOG_MARK(3);
+ 		startup_entry_cur = ++cur;
+ 	}
+ 	kernel_startup_log(upto);
++	if (upto == STARTUP_SUB_OSLOG) {
++		sweet_early_trace(116, 0xC0FF);
++	}
+ 	A5_BOOTLOG_MARK(4);
+ 
+ 	if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
