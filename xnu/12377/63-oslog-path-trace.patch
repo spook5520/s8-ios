@@ -58,7 +58,7 @@ index c5a4009..62bb3db 100644
  
  int
 diff --git a/libkern/os/log.c b/libkern/os/log.c
-index 419f656..345047e 100644
+index 419f656..e237955 100644
 --- a/libkern/os/log.c
 +++ b/libkern/os/log.c
 @@ -12,6 +12,7 @@
@@ -187,11 +187,11 @@ index 419f656..345047e 100644
  	if (__probable(oslog_boot_done)) {
 +		sweet_early_trace(103, 0x1602);
  		__firehose_buffer_tracepoint_flush(ft, ftid);
-+		sweet_early_trace(103, 0x1603);
++		sweet_early_trace(106, 0x1603);
  	} else {
 +		sweet_early_trace(103, 0x1610);
  		firehose_chunk_tracepoint_end(&firehose_boot_chunk, ft, ftid);
-+		sweet_early_trace(103, 0x1611);
++		sweet_early_trace(107, 0x1611);
  	}
  }
  
