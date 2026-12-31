@@ -1,0 +1,88 @@
+diff --git a/bsd/kern/subr_log.c b/bsd/kern/subr_log.c
+--- a/bsd/kern/subr_log.c
++++ b/bsd/kern/subr_log.c
+@@ -456,6 +456,8 @@
+ 
+ 	case LOGBUFFERMAP:
+ 		kernel_firehose_buffer = (firehose_buffer_t)kernel_firehose_addr;
++		printf("OSLOG-MAP: enter fh=%p size=%llu data=%p\n",
++		    (void *)(uintptr_t)kernel_firehose_addr, (uint64_t)buffer_size, (void *)data);
+ 
+ 		ret = mach_make_memory_entry_64(kernel_map,
+ 		    &buffer_size,
+@@ -463,6 +465,7 @@
+ 		    (MAP_MEM_VM_SHARE | VM_PROT_READ),
+ 		    &mem_entry_ptr,
+ 		    MACH_PORT_NULL);
++		printf("OSLOG-MAP: make_entry ret=%d size=%llu entry=%d\n", ret, (uint64_t)buffer_size, (int)mem_entry_ptr);
+ 		if (ret == KERN_SUCCESS) {
+ 			ret = mach_vm_map_kernel(get_task_map(current_task()),
+ 			    &user_addr,
+@@ -475,6 +478,7 @@
+ 			    VM_PROT_READ,
+ 			    VM_PROT_READ,
+ 			    VM_INHERIT_SHARE);
++			printf("OSLOG-MAP: vm_map ret=%d addr=%p\n", ret, (void *)(uintptr_t)user_addr);
+ 		}
+ 
+ 		if (ret == KERN_SUCCESS) {
+@@ -502,6 +506,7 @@
+ static void
+ oslog_init_firehose(void)
+ {
++	printf("OSLOG-FH: enter\n");
+ 	if (os_log_disabled()) {
+ 		printf("Firehose disabled: Logging disabled by ATM\n");
+ 		return;
+@@ -520,14 +525,20 @@
+ 	}
+ 	vm_size_t size = __firehose_buffer_kernel_chunk_count * FIREHOSE_CHUNK_SIZE;
+ 
+-	kmem_alloc(kernel_map, &kernel_firehose_addr, size + ptoa(2),
+-	    KMA_NOFAIL | KMA_PERMANENT | KMA_GUARD_FIRST | KMA_GUARD_LAST |
+-	    KMA_DATA_SHARED | KMA_ZERO, VM_KERN_MEMORY_LOG);
++	printf("OSLOG-FH: cfg chunks=%u io=%u size=%llu\n",
++	    __firehose_buffer_kernel_chunk_count, __firehose_num_kernel_io_pages, (uint64_t)size);
++	{
++		kern_return_t fhkr = kmem_alloc(kernel_map, &kernel_firehose_addr, size + ptoa(2),
++		    KMA_NOFAIL | KMA_PERMANENT | KMA_GUARD_FIRST | KMA_GUARD_LAST |
++		    KMA_DATA_SHARED | KMA_ZERO, VM_KERN_MEMORY_LOG);
++		printf("OSLOG-FH: kmem_alloc kr=%d addr=%p\n", fhkr, (void *)(uintptr_t)kernel_firehose_addr);
++	}
+ 
+ 	kernel_firehose_addr += PAGE_SIZE;
+ 	/* register buffer with firehose */
+ 	kernel_firehose_addr = (vm_offset_t)__firehose_buffer_create((size_t *) &size);
+ 
++	printf("OSLOG-FH: create ret=%p size=%llu\n", (void *)(uintptr_t)kernel_firehose_addr, (uint64_t)size);
+ 	printf("Firehose configured: %u chunks, %u io pages\n",
+ 	    __firehose_buffer_kernel_chunk_count, __firehose_num_kernel_io_pages);
+ }
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -499,6 +499,14 @@
+ 
+ 	assert(startup_phase < upto);
+ 
++	if (upto == STARTUP_SUB_OSLOG) {
++		size_t sn = (size_t)(startup_entries_end - startup_entries);
++		printf("OSLOG-WALK: at OSLOG n=%lu first=%u/%u last=%u/%u cur=%lu\n", (unsigned long)sn,
++		    startup_entries[0].subsystem, startup_entries[0].rank,
++		    startup_entries[sn - 1].subsystem, startup_entries[sn - 1].rank,
++		    (unsigned long)(cur - startup_entries));
++	}
++
+ 	while (cur < startup_entries_end && cur->subsystem <= upto) {
+ 		if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
+ 		    startup_phase >= STARTUP_SUB_KPRINTF) {
+@@ -514,6 +522,9 @@
+ 		startup_phase = cur->subsystem - 1;
+ 		kernel_startup_log(cur->subsystem);
+ 		A5_STARTUP_ENTRY(cur->subsystem, cur->func);
++		if (cur->subsystem == STARTUP_SUB_OSLOG) {
++			kprintf("OSLOG-WALK: upto=%u rank=%u func=%p\n", (unsigned)upto, (unsigned)cur->rank, cur->func);
++		}
+ 		cur->func(cur->arg);
+ 		A5_BOOTLOG_MARK(3);
+ 		startup_entry_cur = ++cur;
