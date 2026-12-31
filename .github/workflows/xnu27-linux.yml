@@ -116,7 +116,11 @@ jobs:
         run: python3 tools/ios27/kernel-copyio-fix.py hakios-kernel
 
       - name: Instrument _oslog_init_firehose with pmsg site probes
-        if: inputs.profile == 'ios-27' && success()
+        # Disabled: the entry thunk displaces the first two prologue stp's
+        # (callee-saved x23-x26 never saved, sp pre-adjusted), which panics
+        # sleh's "Invalid kernel stack pointer" right after the first
+        # firehose printf returns. Diagnostics are done; keep the kernel clean.
+        if: false && inputs.profile == 'ios-27' && success()
         run: python3 tools/ios27/oslog-firehose-probe.py hakios-kernel
 
       - name: Verify kernel
