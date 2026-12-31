@@ -1,7 +1,8 @@
 diff --git a/bsd/kern/subr_log.c b/bsd/kern/subr_log.c
+index 53aba1c..7cbd041 100644
 --- a/bsd/kern/subr_log.c
 +++ b/bsd/kern/subr_log.c
-@@ -456,6 +456,8 @@
+@@ -456,6 +456,8 @@ oslogioctl(__unused dev_t dev, u_long com, caddr_t data, __unused int flag, __un
  
  	case LOGBUFFERMAP:
  		kernel_firehose_buffer = (firehose_buffer_t)kernel_firehose_addr;
@@ -10,7 +11,7 @@ diff --git a/bsd/kern/subr_log.c b/bsd/kern/subr_log.c
  
  		ret = mach_make_memory_entry_64(kernel_map,
  		    &buffer_size,
-@@ -463,6 +465,7 @@
+@@ -463,6 +465,7 @@ oslogioctl(__unused dev_t dev, u_long com, caddr_t data, __unused int flag, __un
  		    (MAP_MEM_VM_SHARE | VM_PROT_READ),
  		    &mem_entry_ptr,
  		    MACH_PORT_NULL);
@@ -18,7 +19,7 @@ diff --git a/bsd/kern/subr_log.c b/bsd/kern/subr_log.c
  		if (ret == KERN_SUCCESS) {
  			ret = mach_vm_map_kernel(get_task_map(current_task()),
  			    &user_addr,
-@@ -475,6 +478,7 @@
+@@ -475,6 +478,7 @@ oslogioctl(__unused dev_t dev, u_long com, caddr_t data, __unused int flag, __un
  			    VM_PROT_READ,
  			    VM_PROT_READ,
  			    VM_INHERIT_SHARE);
@@ -26,7 +27,7 @@ diff --git a/bsd/kern/subr_log.c b/bsd/kern/subr_log.c
  		}
  
  		if (ret == KERN_SUCCESS) {
-@@ -502,6 +506,7 @@
+@@ -502,6 +506,7 @@ __startup_func
  static void
  oslog_init_firehose(void)
  {
@@ -34,7 +35,7 @@ diff --git a/bsd/kern/subr_log.c b/bsd/kern/subr_log.c
  	if (os_log_disabled()) {
  		printf("Firehose disabled: Logging disabled by ATM\n");
  		return;
-@@ -520,14 +525,20 @@
+@@ -520,14 +525,20 @@ oslog_init_firehose(void)
  	}
  	vm_size_t size = __firehose_buffer_kernel_chunk_count * FIREHOSE_CHUNK_SIZE;
  
@@ -59,9 +60,10 @@ diff --git a/bsd/kern/subr_log.c b/bsd/kern/subr_log.c
  	    __firehose_buffer_kernel_chunk_count, __firehose_num_kernel_io_pages);
  }
 diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index 47e4ef0..409dae6 100644
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -499,6 +499,14 @@
+@@ -499,6 +499,14 @@ kernel_startup_initialize_upto(startup_subsystem_id_t upto)
  
  	assert(startup_phase < upto);
  
@@ -76,7 +78,7 @@ diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
  	while (cur < startup_entries_end && cur->subsystem <= upto) {
  		if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
  		    startup_phase >= STARTUP_SUB_KPRINTF) {
-@@ -514,6 +522,9 @@
+@@ -514,6 +522,9 @@ kernel_startup_initialize_upto(startup_subsystem_id_t upto)
  		startup_phase = cur->subsystem - 1;
  		kernel_startup_log(cur->subsystem);
  		A5_STARTUP_ENTRY(cur->subsystem, cur->func);
