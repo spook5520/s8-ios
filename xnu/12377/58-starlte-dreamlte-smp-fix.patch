@@ -1,0 +1,463 @@
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+index cf3b1e4..1f23223 100644
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -39,6 +39,10 @@ sweet_board_exynos8895(void)
+ 
+ extern "C" void sweet_secondary_entry(void);
+ extern "C" boolean_t sweet_cpu_signal_is_enabled(unsigned int cpu);
++#if defined(A5XELTE)
++/* osfmk/arm64/sweet_early.c: raw 64-bit pmsg slots 76..83 ("SMP1" = 0x31504d53, "INI2" = 0x32494e49) */
++extern "C" void sweet_early_smp_mark(unsigned int i, uint64_t value);
++#endif
+ #if defined(STARLTE) || defined(FRANKEL)
+ extern "C" void sweet_c2_start(void);
+ #endif
+@@ -107,8 +111,9 @@ starlte_m3_pmu_defaults(void)
+ #define STARLTE_BOOT_IS_8895()  0
+ #endif
+ #if defined(A5XELTE)
+-/* the boot core's reg: the S8/S8+'s first Cortex-A53 (MPIDR 0x100, reg 0x10100), else the board's */
+-#define SWEET_BOOT_MPIDR        (STARLTE_BOOT_IS_8895() ? 0x10100u : (uint32_t)A5XELTE_BOOT_MPIDR)
++/* The boot core's reg in the dreamlte ADT /cpus is 0x100 (cpu1..3 = 0x101..0x103, the M2s = 0x0..0x3);
++ * the QEMU/S9 boards keep A5XELTE_BOOT_MPIDR. */
++#define SWEET_BOOT_MPIDR        (STARLTE_BOOT_IS_8895() ? 0x100u : (uint32_t)A5XELTE_BOOT_MPIDR)
+ #endif
+ 
+ class SweetCPU;
+@@ -254,9 +259,10 @@ SweetCPU::start(IOService *provider)
+ 	uint32_t expected_mpidr = cpu->cpu_id < 4 ? cpu->cpu_id << 8 :
+ 	    cpu->cpu_id < 8 ? 0x10100u + cpu->cpu_id - 4 : ~0u;
+ 	if (sweet_board_exynos8895()) {
+-		/* the Galaxy S8/S8+ (Exynos 8895): logical 0..3 = the Cortex-A53 boot cluster, MPIDR 0x100+n, 4..7 = the
+-		 * Mongoose M2 cores, MPIDR 0x0+n; none has the MT bit, so reg = 0x10100+n and 0x10000+n (xnuloader) */
+-		expected_mpidr = cpu->cpu_id < 4 ? 0x10100u + cpu->cpu_id : cpu->cpu_id < 8 ? 0x10000u + cpu->cpu_id - 4 : ~0u;
++		/* the Galaxy S8/S8+ (Exynos 8895): logical 0..3 = the Cortex-A53 boot cluster, MPIDR/reg 0x100+n,
++		 * 4..7 = the Mongoose M2 cores, MPIDR/reg 0x0+n; the ADT's cpu@ reg is a little-endian u32
++		 * (0x100..0x103, 0x0..0x3), as is MPIDR_EL1's Aff1:Aff0 */
++		expected_mpidr = cpu->cpu_id < 4 ? 0x100u + cpu->cpu_id : cpu->cpu_id < 8 ? cpu->cpu_id - 4 : ~0u;
+ 	}
+ 	uint32_t any = 0;
+ 	if (PE_parse_boot_argn("sweetanycpu", &any, sizeof(any)) && any != 0) {
+@@ -394,6 +400,13 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
+ 			if (mach_absolute_time() > deadline) {
+ 				IOLog(CPU_PORT_NAME " CPU: cpu=%u mpidr=0x%x NOT alive after 5s\n",
+ 				    i, topology->cpus[i].phys_id);
++#if defined(A5XELTE)
++				{
++					uint64_t inited = __atomic_load_n(&cpu->initialized, __ATOMIC_ACQUIRE);
++					uint64_t sig = sweet_cpu_signal_is_enabled(i) ? 1 : 0;
++					sweet_early_smp_mark(7, ((uint64_t)i << 32) | (sig << 16) | (inited & 0xffff));
++				}
++#endif
+ 				panic(CPU_PORT_NAME " CPU: cpu=%u startup timeout (reset/MMU/GIC/SGI)", i);
+ 			}
+ 			IOSleep(1);
+@@ -478,6 +491,14 @@ SweetCPU::initCPU(bool boot)
+ #endif
+ 	}
+ 	assert(cpu_number() == (int)getCPUNumber());
++#if defined(A5XELTE)
++	{
++		static uint64_t a5_initcpu_mask;
++		uint64_t m = __atomic_fetch_or(&a5_initcpu_mask, 1ULL << getCPUNumber(), __ATOMIC_RELAXED) |
++		    1ULL << getCPUNumber();
++		sweet_early_smp_mark(6, 0x32494e49ULL | (m << 32));   /* "INI2" | mask of CPUs that reached initCPU */
++	}
++#endif
+ 
+ 	ml_broadcast_cpu_event(CPU_BOOTED, getCPUNumber());
+ 
+@@ -544,6 +565,9 @@ kern_return_t
+ SweetCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
+ {
+ 	const ml_topology_cpu_t *cpu = &ml_get_topology_info()->cpus[getCPUNumber()];
++#if defined(A5XELTE)
++	sweet_early_smp_mark(0, 0x31504d53ULL);         /* "SMP1": startCPU entered */
++#endif
+ 	/* cpu_start() passes NULL,NULL: x20/x21 are set by LowResetVectorBase. */
+ #if defined(A5XELTE)
+ 	if (start_paddr != 0 || arg_paddr != 0 || cpu->phys_id == SWEET_BOOT_MPIDR ||
+@@ -565,6 +589,10 @@ SweetCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
+ 	}
+ #endif
+ 	vm_offset_t entry = ml_static_vtop((vm_offset_t)&sweet_secondary_entry);
++#if defined(A5XELTE)
++	sweet_early_smp_mark(1, (uint64_t)entry);        /* sweet_secondary_entry physical */
++	sweet_early_smp_mark(2, 0);
++#endif
+ #if defined(HEROLTE)
+ 	/* With RAM in the second DRAM bank (0x880000000) CPU_ON returns 0 but
+ 	 * the core never arrives: the firmware keeps a 32-bit entry address.
+@@ -573,18 +601,30 @@ SweetCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
+ 	 * context id) is left for sweet_secondary_entry. */
+ 	if (entry >> 32) {
+ 		static vm_offset_t trampoline;
++		vm_offset_t tramp_pa = HEROLTE_SMP_TRAMPOLINE_PA;
++		uint32_t ldr_entry = 0x58000050;        /* ldr x16, #8 */
++		uint32_t br_entry = 0xd61f0200;         /* br x16 */
++		if (sweet_board_exynos8895()) {
++			/* The S8: the page and the ldr x1/br x1 trampoline the xnu-8796 boot brought its 4 A53s up with. */
++			tramp_pa = 0x8f000000u;
++			ldr_entry = 0x58000041;         /* ldr x1, #8 */
++			br_entry = 0xd61f0020;          /* br x1 */
++#if defined(A5XELTE)
++			sweet_early_smp_mark(2, (uint64_t)tramp_pa);
++#endif
++		}
+ 		if (trampoline == 0) {
+-			trampoline = ml_io_map(HEROLTE_SMP_TRAMPOLINE_PA, PAGE_SIZE);
++			trampoline = ml_io_map(tramp_pa, PAGE_SIZE);
+ 		}
+ 		volatile uint32_t *code = (volatile uint32_t *)trampoline;
+-		code[0] = 0x58000050;   /* ldr x16, #8 */
+-		code[1] = 0xd61f0200;   /* br x16 */
++		code[0] = ldr_entry;
++		code[1] = br_entry;
+ 		code[2] = (uint32_t)entry;
+ 		code[3] = (uint32_t)((uint64_t)entry >> 32);
+ 		__builtin_arm_dsb(DSB_SY);
+ 		IOLog(CPU_PORT_NAME " CPU: cpu=%u entry 0x%llx via trampoline 0x%x\n",
+-		    getCPUNumber(), (uint64_t)entry, HEROLTE_SMP_TRAMPOLINE_PA);
+-		entry = HEROLTE_SMP_TRAMPOLINE_PA;
++		    getCPUNumber(), (uint64_t)entry, (unsigned int)tramp_pa);
++		entry = tramp_pa;
+ 	}
+ #endif
+ 	IOLog(CPU_PORT_NAME " CPU: cpu=%u CPU_ON target=0x%x entry_pa=0x%llx context=%u\n",
+@@ -596,8 +636,37 @@ SweetCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
+ 	 * cores are PSCI 0x100..0x103 and need the vendor PMU defaults first. */
+ 	uint64_t target = cpu->phys_id >> 8;
+ 	if (sweet_board_exynos8895()) {
+-		/* the 8895's PSCI takes the MPIDR (Aff1:Aff0) as it is; no 9810 M3 PMU sequence */
++		/* The 8895's PSCI takes the MPIDR (Aff1:Aff0) as it is; no 9810 M3 PMU sequence. CPU_ON returns 0
++		 * but the core stays powered down until its PMU core power domain is switched on: CPU_ON,
++		 * LOCAL_PWR_CFG 0 -> 0xf (core status 0x0 -> 0xf), then CPU_ON again, as the xnu-8796 boot did
++		 * ("first CPU_ON rc=0, PMU power-up cfg=0x8000000f status=0x7000f"). */
+ 		target = cpu->phys_id & 0xffff;
++		static vm_offset_t pmu;
++		if (pmu == 0) {
++			pmu = ml_io_map(0x16480000u, 0x10000);
++		}
++		if (pmu != 0) {
++			uint32_t off = 0x2000 + (((((cpu->phys_id >> 8) & 0xf) << 2) |
++			    (cpu->phys_id & 0xf)) * 0x80);
++			volatile uint32_t *cfg = (volatile uint32_t *)(pmu + off);
++			cfg[0] &= ~0xfu;
++			for (int i = 0; i < 10000 && (cfg[1] & 0xf) != 0; i++) {
++				IODelay(1);
++			}
++			__builtin_arm_dsb(DSB_SY);
++			int32_t rc0 = sweet_psci_cpu_on((uint64_t)target, entry, getCPUNumber());
++			cfg[0] |= 0xfu;
++			for (int i = 0; i < 10000 && (cfg[1] & 0xf) != 0xf; i++) {
++				IODelay(1);
++			}
++			__builtin_arm_dsb(DSB_SY);
++			IOLog(CPU_PORT_NAME " CPU: cpu=%u first CPU_ON rc=%d, PMU power-up cfg=0x%x status=0x%x\n",
++			    getCPUNumber(), rc0, cfg[0], cfg[1]);
++#if defined(A5XELTE)
++			sweet_early_smp_mark(3, ((uint64_t)(uint32_t)rc0 << 32) | (uint32_t)getCPUNumber());
++			sweet_early_smp_mark(4, ((uint64_t)cfg[1] << 32) | (uint64_t)cfg[0]);
++#endif
++		}
+ 	} else if (cpu->phys_id & 0x10000) {
+ 		target = cpu->phys_id & 0xffff;
+ 		starlte_m3_pmu_defaults();
+@@ -607,6 +676,9 @@ SweetCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
+ 	int32_t rc = sweet_psci_cpu_on(cpu->phys_id, entry, getCPUNumber());
+ #endif
+ 	IOLog(CPU_PORT_NAME " CPU: cpu=%u PSCI CPU_ON rc=%d\n", getCPUNumber(), rc);
++#if defined(A5XELTE)
++	sweet_early_smp_mark(5, (uint64_t)(uint32_t)rc);
++#endif
+ 	/* cpu_start() discards PE_cpu_start's return; do not silently carry on. */
+ 	if (rc != 0) {
+ 		panic(CPU_PORT_NAME " CPU: cpu=%u NOT alive: PSCI CPU_ON rc=%d", getCPUNumber(), rc);
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index be66009..417a026 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -88,6 +88,22 @@ ml_cpu_idle_time(int cpu_id, uint64_t *idle)
+ }
+ #endif
+ 
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++/*
++ * The Galaxy S8 / S8+ (Exynos 8895, loader_platform=dreamlte/dream2lte): Samsung's DT selects
++ * "use-physical-timer" because the EL1 virtual timer does not fire on the secondary cores.
++ * pe_init_fiq() enables PPI 14 = INTID 30 and records it in a5xelte_timer_intid; the Exynos
++ * 7580/9810 boards keep the virtual timer (INTID 27).
++ */
++extern uint32_t a5xelte_timer_intid;
++
++static inline int
++a5_use_phys_timer(void)
++{
++	return a5xelte_timer_intid == 30;
++}
++#endif
++
+ #include <IOKit/IOPlatformExpert.h>
+ #if HIBERNATION
+ #include <IOKit/IOHibernatePrivate.h>
+@@ -2614,6 +2630,12 @@ ml_set_decrementer(uint32_t dec_value)
+ 	if (cdp->cpu_set_decrementer_func) {
+ 		cdp->cpu_set_decrementer_func(dec_value);
+ 	} else {
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++		if (a5_use_phys_timer()) {
++			__builtin_arm_wsr64("CNTP_TVAL_EL0", (uint64_t)dec_value);
++			return;
++		}
++#endif
+ 		__builtin_arm_wsr64(KERNEL_CNTV_TVAL_EL0, (uint64_t)dec_value);
+ 	}
+ }
+@@ -2749,7 +2771,14 @@ ml_get_decrementer(void)
+ 	} else {
+ 		uint64_t wide_val;
+ 
+-		wide_val = __builtin_arm_rsr64(KERNEL_CNTV_TVAL_EL0);
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++		if (a5_use_phys_timer()) {
++			wide_val = __builtin_arm_rsr64("CNTP_TVAL_EL0");
++		} else
++#endif
++		{
++			wide_val = __builtin_arm_rsr64(KERNEL_CNTV_TVAL_EL0);
++		}
+ 		dec = (uint32_t)wide_val;
+ 		assert(wide_val == (uint64_t)dec);
+ 	}
+@@ -2772,6 +2801,12 @@ ml_enable_monitor(void)
+ boolean_t
+ ml_get_timer_pending(void)
+ {
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++	if (a5_use_phys_timer()) {
++		uint64_t cntp_ctl = __builtin_arm_rsr64("CNTP_CTL_EL0");
++		return ((cntp_ctl & CNTV_CTL_EL0_ISTATUS) != 0) ? TRUE : FALSE;
++	}
++#endif
+ 	uint64_t cntv_ctl = __builtin_arm_rsr64(KERNEL_CNTV_CTL_EL0);
+ 	return ((cntv_ctl & CNTV_CTL_EL0_ISTATUS) != 0) ? TRUE : FALSE;
+ }
+@@ -2854,6 +2889,14 @@ _enable_virtual_timer(void)
+ {
+ 	uint64_t cntvctl = CNTV_CTL_EL0_ENABLE; /* One wants to use 32 bits, but "mrs" prefers it this way */
+ 
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++	if (a5_use_phys_timer()) {
++		__builtin_arm_wsr64("CNTP_CTL_EL0", cntvctl);   /* same ENABLE bit */
++		/* keep the virtual timer out of the way */
++		__builtin_arm_wsr64(KERNEL_CNTV_CTL_EL0, CNTV_CTL_EL0_IMASKED);
++		return;
++	}
++#endif
+ 	__builtin_arm_wsr64(KERNEL_CNTV_CTL_EL0, cntvctl);
+ 	/* disable the physical timer as a precaution, as its registers reset to architecturally unknown values */
+ 	__builtin_arm_wsr64("CNTP_CTL_EL0", CNTP_CTL_EL0_IMASKED);
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index 6764792..fabf594 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -3198,7 +3198,7 @@ sleh_irq(arm_saved_state_t *state)
+ #if defined(A5XELTE)
+ 	iar = a5xelte_irq_ack();
+ 	#define A5_IRQ_EOI(value) a5xelte_irq_eoi((uint32_t)(value))
+-	const uint32_t timer_intid = A5XELTE_VTIMER_INTID;
++	const uint32_t timer_intid = a5xelte_timer_intid; /* 27, or 30 on the Exynos 8895 (set by pe_init_fiq) */
+ #else
+ 	iar = __builtin_arm_rsr64("ICC_IAR1_EL1");
+ 	#define A5_IRQ_EOI(value) __builtin_arm_wsr64("ICC_EOIR1_EL1", (value))
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 2c4776c..37efa86 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -166,6 +166,10 @@ LEXT(reset_vector)
+ #endif
+ 	ldr		x1, [x19, CPU_DATA_ENTRIES]			// Load start of data entries
+ 	add		x3, x1, MAX_CPUS * 16				// end addr of data entries = start + (16 * MAX_CPUS)
++#if defined(STARLTE)
++	mov		x4, x0						// raw MPIDR_EL1 Aff1:Aff0 (the 8895's reg)
++	mov		x5, xzr						// 0: primary form, 1: raw form retried
++#endif
+ Lcheck_cpu_data_entry:
+ 	ldr		x21, [x1, CPU_DATA_PADDR]			// Load physical CPU data address
+ 	cbz		x21, Lnext_cpu_data_entry
+@@ -175,8 +179,27 @@ Lcheck_cpu_data_entry:
+ Lnext_cpu_data_entry:
+ 	add		x1, x1, #16					// Increment to the next cpu data entry
+ 	cmp		x1, x3
+-	b.eq	Lskip_cpu_reset_handler				// Not found
++	b.eq	Lcheck_cpu_data_end				// Not found
+ 	b		Lcheck_cpu_data_entry	// loop
++Lcheck_cpu_data_end:
++#if defined(STARLTE)
++	/* The Galaxy S8/S8+ (Exynos 8895) ADT stores the bare MPIDR_EL1 Aff1:Aff0 as a
++	 * core's reg (0x100..0x103 for the Cortex-A53s, 0x0..0x3 for the Mongoose M2s),
++	 * with no bit-16 tag, while its A53s and M2s have MPIDR bit 24 (MT) clear like
++	 * the 9810's M3s; the first pass (tagged for bit 24 clear) matches nothing there.
++	 * Retry once with the raw Aff1:Aff0. The 9810's entries match the first pass, so
++	 * its M3 and A55 entries cannot collide here. */
++	cbz		x5, Lretry_raw_mpidr
++#endif
++	b		Lskip_cpu_reset_handler
++#if defined(STARLTE)
++Lretry_raw_mpidr:
++	tbnz	x15, #24, Lskip_cpu_reset_handler		// the A55s' primary form is already raw
++	mov		x5, #1
++	mov		x0, x4
++	ldr		x1, [x19, CPU_DATA_ENTRIES]
++	b		Lcheck_cpu_data_entry
++#endif
+ Lfound_cpu_data_entry:
+ 
+ #ifdef APPLEEVEREST
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index 4359d49..d56f70d 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -199,6 +199,17 @@ sweet_early_startup_entry_mark(unsigned int subsystem, uint64_t func)
+ 	a5_pmsg_write(87u, func & 0xfffffffULL);
+ }
+ 
++/* SMP bring-up diagnostics from SweetCPU (osfmk/arm64/sweet_early.h): up to
++ * 8 raw 64-bit words in the free slots 76..83, so the next pmsg dump shows
++ * the CPU_ON results and PMU state even if the kernel then panics. */
++void
++sweet_early_smp_mark(unsigned int i, uint64_t value)
++{
++	if (i < 8u) {
++		a5_pmsg_write(76u + i, value);
++	}
++}
++
+ /* Mirror the panic text into pmsg slots 91..110 (8 bytes each) with a "PNIC\n" tag at slot 90. */
+ static void
+ a5_pmsg_panic_putc(char c)
+diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
+index addec21..4f6bf1d 100644
+--- a/osfmk/arm64/sweet_early.h
++++ b/osfmk/arm64/sweet_early.h
+@@ -10,6 +10,7 @@
+ void sweet_early_mark(unsigned int stage, const char *label);
+ void sweet_early_bootlog_mark(unsigned int code, unsigned int seq);
+ void sweet_early_startup_entry_mark(unsigned int subsystem, uint64_t func);
++void sweet_early_smp_mark(unsigned int i, uint64_t value);
+ void sweet_early_putc(char c);
+ void sweet_early_boot_args(const char *cmdline);
+ void sweet_early_panic(const char *fmt, va_list *args);
+@@ -24,6 +25,7 @@ static inline void sweet_early_mark(unsigned int stage, const char *label)
+ }
+ static inline void sweet_early_bootlog_mark(unsigned int code, unsigned int seq) { (void)code; (void)seq; }
+ static inline void sweet_early_startup_entry_mark(unsigned int subsystem, uint64_t func) { (void)subsystem; (void)func; }
++static inline void sweet_early_smp_mark(unsigned int i, uint64_t value) { (void)i; (void)value; }
+ static inline void sweet_early_disable(void) {}
+ static inline void sweet_early_map_pmsg(uint64_t va) { (void)va; }
+ static inline void sweet_early_boot_args(const char *cmdline) { (void)cmdline; }
+diff --git a/pexpert/arm/pe_fiq.c b/pexpert/arm/pe_fiq.c
+index 1767d17..91dd23e 100644
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -5,6 +5,7 @@
+ #include <stdint.h>
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <libkern/section_keywords.h>
++#include <pexpert/pexpert.h>
+ #endif
+ #include <arm64/proc_reg.h>
+ #include <kern/clock.h>
+@@ -253,6 +254,36 @@ pe_init_fiq()
+ static vm_offset_t a5_gicd_base;
+ static vm_offset_t a5_gicc_base;
+ 
++/*
++ * Timer PPI the GIC enables: PPI 27 (the EL1 virtual timer) on the Exynos 7580/9810,
++ * PPI 14 = INTID 30 (the non-secure physical timer) on the Galaxy S8's Exynos 8895:
++ * Samsung's DT sets "use-physical-timer" there, and the virtual timer does not fire
++ * on the S8's secondary cores. sleh_irq() reads this to recognise the timer IRQ.
++ */
++uint32_t a5xelte_timer_intid = A5XELTE_VTIMER_INTID;
++
++static int
++a5xelte_streq(const char *a, const char *b)
++{
++	while (*a && *a == *b) {
++		a++;
++		b++;
++	}
++	return *a == *b;
++}
++
++static int
++a5xelte_is_exynos8895(void)
++{
++	static int known = -1;
++	if (known < 0) {
++		char p[24] = "";
++		known = PE_parse_boot_arg_str("loader_platform", p, sizeof(p)) &&
++		    (a5xelte_streq(p, "dreamlte") || a5xelte_streq(p, "dream2lte"));
++	}
++	return known;
++}
++
+ static uint32_t
+ a5_gic_read32(vm_offset_t base, unsigned int offset)
+ {
+@@ -452,6 +483,9 @@ pe_init_fiq(void)
+ 		vm_offset_t soc = pe_arm_get_soc_base_phys();
+ 		a5_gicd_base = ml_io_map(soc + r[0], r[1]);
+ 		a5_gicc_base = ml_io_map(soc + r[2], r[3]);
++		if (a5xelte_is_exynos8895()) {
++			a5xelte_timer_intid = 30;
++		}
+ 	}
+ 	if (!a5_gicd_base || !a5_gicc_base) {
+ 		panic("a5xelte: cannot map GICv2");
+@@ -464,17 +498,17 @@ pe_init_fiq(void)
+ 	}
+ 	a5_gic_cpu_masks[logical] = mask;
+ #endif
+-	/* INTID 27 is the virtual timer PPI; SGI 1 is the local self signal. */
++	/* a5xelte_timer_intid (PPI 27, or 30 on the 8895) is the timer; SGI 1 is the local self signal. */
+ 	uint32_t test_machine = 0;
+ 	(void)PE_parse_boot_argn("sweetanycpu", &test_machine, sizeof(test_machine));
+ 	if (test_machine == 0) {        /* (QEMU's GIC has no secure side: Group 0 is what its enable bit 0 lets through) */
+ 	a5_gic_write32(a5_gicd_base, 0x080,
+-	    a5_gic_read32(a5_gicd_base, 0x080) | (1U << 27) | (1U << 1));
++	    a5_gic_read32(a5_gicd_base, 0x080) | (1U << a5xelte_timer_intid) | (1U << 1));
+ 	}
+ 	for (unsigned int i = 0; i < 32; i += 4) {
+ 		a5_gic_write32(a5_gicd_base, 0x400 + i, 0xa0a0a0a0U);
+ 	}
+-	a5_gic_write32(a5_gicd_base, 0x100, (1U << 27) | (1U << 1));
++	a5_gic_write32(a5_gicd_base, 0x100, (1U << a5xelte_timer_intid) | (1U << 1));
+ 	a5_gic_write32(a5_gicc_base, 0x004, 0xff); /* GICC_PMR */
+ 	a5_gic_write32(a5_gicc_base, 0x008, 0);    /* GICC_BPR */
+ 	a5_gic_write32(a5_gicc_base, 0x000,
+@@ -501,7 +535,7 @@ a5xelte_gic_cpu_lost(void)
+ 	if ((a5_gic_read32(a5_gicc_base, 0x004) & 0xf0U) != 0xf0U) {
+ 		lost |= 2;
+ 	}
+-	uint32_t want = (1U << 27) | (1U << 1);
++	uint32_t want = (1U << a5xelte_timer_intid) | (1U << 1);
+ 	if ((a5_gic_read32(a5_gicd_base, 0x100) & want) != want) {
+ 		lost |= 4;
+ 	}
+diff --git a/pexpert/pexpert/arm/protos.h b/pexpert/pexpert/arm/protos.h
+index bb197c3..8d2fd13 100644
+--- a/pexpert/pexpert/arm/protos.h
++++ b/pexpert/pexpert/arm/protos.h
+@@ -40,6 +40,10 @@ void pe_init_fiq(void);
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ extern uint32_t sweet_vtimer_intid;
+ #endif
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++/* pe_fiq.c: the timer PPI the GIC enables (27, or 30 for the Galaxy S8's Exynos 8895) */
++extern uint32_t a5xelte_timer_intid;
++#endif
+ 
+ #ifdef PRIVATE
+ /**
