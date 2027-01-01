@@ -1,0 +1,14 @@
+diff --git a/libkern/os/log.c b/libkern/os/log.c
+--- a/libkern/os/log.c
++++ b/libkern/os/log.c
+@@ -1010,6 +1010,10 @@
+ 	sweet_early_trace(103, 0x1601);
+ 	if (__probable(oslog_boot_done)) {
+ 		sweet_early_trace(103, 0x1602);
++		/* probe 66: the chunk word (fc_pos) the flush's fetch_sub will touch, read
++		 * with a plain load before the prebuilt flush runs; and ft itself. */
++		sweet_early_trace(108, *(volatile uint64_t *)((uintptr_t)ft & ~0xfffull));
++		sweet_early_trace(109, (uint64_t)(uintptr_t)ft);
+ 		__firehose_buffer_tracepoint_flush(ft, ftid);
+ 		sweet_early_trace(106, 0x1603);
+ 	} else {
