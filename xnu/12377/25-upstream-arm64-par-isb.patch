@@ -1,0 +1,22 @@
+arm64: mmu_kvtop_wpreflight reads PAR_EL1 after its isb on every board (upstream Scion c3ee49ea8)
+
+An address translation's answer is in PAR_EL1 only after a context
+synchronization. The S9 and the A5 (A5XELTE, SWEET) were left without the
+isb and could read the answer of the translation before: a writable page
+then looks read-only, and the copy to it goes through a window (or the
+other way about). Taken from danstronics/ios27-s9plus-exynos, 25 December
+2026, cherry-picked onto the ios-27 fork pin 2a41aed.
+diff --git a/osfmk/arm64/machine_routines_asm.s b/osfmk/arm64/machine_routines_asm.s
+index df3ead6fa..e90f9ef6b 100644
+--- a/osfmk/arm64/machine_routines_asm.s
++++ b/osfmk/arm64/machine_routines_asm.s
+@@ -465,9 +465,7 @@ LEXT(mmu_kvtop_wpreflight)
+ 	mrs		x2, DAIF									// Load current DAIF
+ 	msr		DAIFSet, #(DAIFSC_STANDARD_DISABLE)		// Disable all asynchronous exceptions
+ 	at		s1e1w, x0									// Translation Stage 1 EL1
+-#if !defined(ARM64_BOARD_CONFIG_A5XELTE) && !defined(ARM64_BOARD_CONFIG_SWEET)
+ 	isb		sy											// PAR_EL1 holds the result only after a context synchronization, as in mmu_kvtop
+-#endif
+ 	mrs		x1, PAR_EL1									// Read result
+ 	msr		DAIF, x2									// Restore interrupt state
+ 	tbnz	x1, #0, L_mmu_kvtop_wpreflight_invalid		// Test Translation not valid
