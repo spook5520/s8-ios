@@ -1,0 +1,61 @@
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -118,24 +118,40 @@
+ 	if (!a5_active && !a5_pmsg_mapped) {
+ 		return;
+ 	}
+-	uint64_t pa = 0x92004100ULL + (slot << 4);
+-	if (a5_pmsg_mapped) {
+-		uint64_t va = a5_pmsg_va + (pa - 0x92000000ULL);
+-		__asm__ volatile(
+-			"mov	x10, %0\n\t"
+-			"mov	x11, %1\n\t"
+-			"str	x11, [x10]\n\t"
+-			"dsb	sy"
+-			: : "r"(va), "r"(word) : "x10", "x11", "memory");
+-	} else {
+-		__asm__ volatile(
+-			"movz	x10, #0\n\t"
+-			"movk	x10, #0x9200, lsl #16\n\t"
+-			"movz	x11, #0x4244\n\t"
+-			"movk	x11, #0x4347, lsl #16\n\t"    /* "DBGC" */
+-			"str	w11, [x10]\n\t"
+-			"str	wzr, [x10, #4]\n\t"
+-			"movz	x11, #0x0800\n\t"
++	/*
++	 * dreamlte: keep the slots in zone 0 (0x92000000) instead of zone 1
++	 * (0x92004000).  TWRP's logd appends to /dev/pmsg0 (zone 1): while zone 1's
++	 * header still says size=16372, start=1414, logd writes over 0x92004100 and
++	 * the slots are lost.  Zone 0 is the console zone; logd never writes to it.
++	 * The early branch below already puts the DBGC header at 0x92000000; the
++	 * mapped branch keeps it there too.  size 0x1800 covers every slot.
++	 */
++	uint64_t pa = 0x92000100ULL + (slot << 4);
++	if (a5_pmsg_mapped) {
++		uint64_t va = a5_pmsg_va + (pa - 0x92000000ULL);
++		uint64_t hva = a5_pmsg_va;
++		__asm__ volatile(
++			"mov	x9, %2\n\t"
++			"movz	x10, #0x4244\n\t"
++			"movk	x10, #0x4347, lsl #16\n\t"   /* "DBGC" */
++			"str	w10, [x9]\n\t"
++			"str	wzr, [x9, #4]\n\t"
++			"movz	x10, #0x1800\n\t"
++			"str	w10, [x9, #8]\n\t"
++			"mov	x10, %0\n\t"
++			"mov	x11, %1\n\t"
++			"str	x11, [x10]\n\t"
++			"dsb	sy"
++			: : "r"(va), "r"(word), "r"(hva) : "x9", "x10", "x11", "memory");
++	} else {
++		__asm__ volatile(
++			"movz	x10, #0\n\t"
++			"movk	x10, #0x9200, lsl #16\n\t"
++			"movz	x11, #0x4244\n\t"
++			"movk	x11, #0x4347, lsl #16\n\t"    /* "DBGC" */
++			"str	w11, [x10]\n\t"
++			"str	wzr, [x10, #4]\n\t"
++			"movz	x11, #0x1800\n\t"
+ 			"str	w11, [x10, #8]\n\t"
+ 			"mov	x10, %0\n\t"
+ 			"mov	x11, %1\n\t"
