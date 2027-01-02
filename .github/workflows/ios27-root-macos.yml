@@ -143,6 +143,29 @@ jobs:
           cat "$GITHUB_WORKSPACE/inputs/SOURCE.txt" | head -1
           df -h /
 
+      - name: Build userland compositor overlay (Mesa 25.0.7 Panfrost + sbca + libsbgl/OSMesa, OpenGL ES path)
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=$(xcode-select -p)
+          echo DEVELOPER_DIR=$DEVELOPER_DIR
+          xcrun --sdk iphoneos --show-sdk-path
+          brew install bison flex ninja >/dev/null 2>&1 || true
+          sudo mkdir -p /opt/homebrew/opt
+          sudo ln -sfn "$(brew --prefix bison)" /opt/homebrew/opt/bison
+          export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:/usr/local/bin:$PATH"
+          bash tools/ios27/mesa-ios/mk-mesa-ios.sh 2>&1 | tee /tmp/mk-mesa.log | tail -20
+          MV=$PWD/build/mesa-ios/mesa-25.0.7
+          OSM=$PWD/build/mesa-ios/build-pan/src/gallium/targets/osmesa/libOSMesa.8.dylib
+          ls -la "$OSM"
+          MESA="$MV" OSMESA="$OSM" bash tools/ios27/ca-gpu/build-sbca27.sh 2>&1 | tee /tmp/build-sbca.log | tail -10
+          OV=/tmp/overlay
+          rm -rf "$OV"; mkdir -p "$OV/usr/lib" "$OV/usr/local/starbite/lib"
+          cp out/libsbca.dylib "$OV/usr/lib/sbca.dylib"; cp out/libsbca.dylib "$OV/usr/lib/s.dylib"
+          cp out/libOSMesa.8.dylib out/libsbgl.dylib "$OV/usr/local/starbite/lib/"
+          bash tools/ios27/s9/build-small-libs.sh "$OV" || true
+          find "$OV" -type f | sort | tee /tmp/overlay-files.txt
+          echo "OVERLAY_DIR=$OV" >> "$GITHUB_ENV"
+
       - name: Prepare private root inputs (patches, oracle undef.txt, tuning, overlay manifest)
         run: |
           set -euo pipefail
@@ -153,7 +176,7 @@ jobs:
           cleanup() { hdiutil detach "$SYSMNT" -force >/dev/null 2>&1 || true; }
           trap cleanup EXIT
           IOS27_BUILD=24B156 ENABLE_SILEO=0 PY="$PYBIN" \
-            bash tools/ios27/s9/prepare-root-inputs.sh "$SYSMNT/System/Library/Caches/com.apple.dyld"
+            bash tools/ios27/s9/prepare-root-inputs.sh "$SYSMNT/System/Library/Caches/com.apple.dyld" "${OVERLAY_DIR:-}"
           cleanup
           trap - EXIT
           P=tools/ios27/fullroot/private
