@@ -1,0 +1,12 @@
+diff --git a/osfmk/kern/recount.c b/osfmk/kern/recount.c
+--- a/osfmk/kern/recount.c
++++ b/osfmk/kern/recount.c
+@@ -1026,6 +1026,8 @@
+ OS_ALWAYS_INLINE
+ static void
+ recount_absorb_snap(struct recount_snap *to_add, thread_t thread, task_t task,
+     processor_t processor, recount_level_t level)
+ {
++	extern void sweet_early_trace(unsigned int, uint64_t);
++	sweet_early_trace(111, (uint64_t)(uintptr_t)thread->th_recount.rth_lifetime);
+ 	// Idle threads do not attribute their usage back to the task or processor,
