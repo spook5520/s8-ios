@@ -17,13 +17,14 @@
 #include <stdint.h>
 #include <sys/systm.h>
 
-void __cxa_atexit(void (*func)(void *), void *arg, void *dso);
-void
+int __cxa_atexit(void (*func)(void *), void *arg, void *dso);
+int
 __cxa_atexit(void (*func)(void *), void *arg, void *dso)
 {
 	(void)func;
 	(void)arg;
 	(void)dso;
+	return 0;
 }
 
 void __ubsan_handle_add_overflow_minimal(void *, void *);
