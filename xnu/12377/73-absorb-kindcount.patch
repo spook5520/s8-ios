@@ -1,0 +1,10 @@
+diff --git a/osfmk/kern/recount.c b/osfmk/kern/recount.c
+--- a/osfmk/kern/recount.c
++++ b/osfmk/kern/recount.c
+@@ -1029,4 +1029,6 @@
+ 		sweet_early_smp_mark(2, kind);
+ 		sweet_early_smp_mark(3, life + kind * 24 + 4);
++		sweet_early_smp_mark(4, (uint64_t)_recount_cpu_kind_count);
++		sweet_early_smp_mark(5, (uint64_t)recount_topo_count(RCT_TOPO_CPU_KIND));
+ 	}
+ 	// Idle threads do not attribute their usage back to the task or processor,
