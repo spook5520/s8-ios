@@ -1,0 +1,12 @@
+diff --git a/osfmk/arm64/sweet_prof.c b/osfmk/arm64/sweet_prof.c
+--- a/osfmk/arm64/sweet_prof.c
++++ b/osfmk/arm64/sweet_prof.c
+@@ -604,7 +604,7 @@
+ 		if (kern) {
+ 			pc |= 0xfffff00000000000ULL;
+ 		}
+-		if (!kern && pc < 0x180000000ULL && pc != 0) {
++		if (!kern && pc != 0) {
+ 			regionfn((int)((key >> 44) & 0x7fff), pc);     /* prints a "SWEET PROF map:" line once per mapping */
+ 		}
+ 		bool m3 = (key & SP_M3) != 0;
