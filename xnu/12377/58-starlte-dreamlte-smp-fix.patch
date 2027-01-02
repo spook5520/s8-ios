@@ -308,7 +308,7 @@ index 2c4776c..37efa86 100644
 +Lretry_raw_mpidr:
 +	tbnz	x15, #24, Lskip_cpu_reset_handler		// the A55s' primary form is already raw
 +	mov		x5, #1
-+	mov		x0, x4
++	and		x0, x15, #0xFFFF
 +	ldr		x1, [x19, CPU_DATA_ENTRIES]
 +	b		Lcheck_cpu_data_entry
 +#endif
