@@ -1,0 +1,28 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -70,6 +70,7 @@
+ extern "C" uint64_t sweet_fb_off_at;
+ uint32_t sweet_fb_pictures;
+ uint64_t sweet_fb_off_at;
++uint32_t sweet_fb_swap_total;
+ #endif
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_A5XELTE)
+@@ -1131,7 +1132,7 @@
+ 	uint64_t now = mach_absolute_time();
+ 	uint64_t count = ++fb->fVsyncCount;
+ 	if ((count % 600) == 0) {
+-		IOLog("SWEETFB PROBE: pictures=%u count=%llu\n", sweet_fb_pictures, count);
++		IOLog("SWEETFB PROBE: pictures=%u count=%llu swaps=%u\n", sweet_fb_pictures, count, sweet_fb_swap_total);
+ 	}
+ #if defined(ARM64_BOARD_CONFIG_STARLTE)
+ 	uint64_t due = sweet_fb_tick_due != 0 && sweet_fb_tick_due <= now ? sweet_fb_tick_due : now;
+@@ -1825,6 +1826,7 @@
+ void
+ AppleCLCD::swap(const uint8_t *rec, uint32_t size)
+ {
++	__atomic_fetch_add(&sweet_fb_swap_total, 1, __ATOMIC_RELAXED);
+ #if defined(ARM64_BOARD_CONFIG_STARLTE)
+ 	__atomic_store_n(&sweet_fb_last_swap_at, mach_absolute_time(), __ATOMIC_RELAXED);   /* sweetfb_lockblank */
+ 	sweet_fb_swap_brightness(rec, size);
