@@ -1,0 +1,21 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -748,6 +748,7 @@
+ {
+ 	PE_Video video;
+ 
++	IOLog("SWEETFB PROBE: AppleCLCD::start enter\n");
+ 	if (!IOService::start(provider)) {
+ 		return false;
+ 	}
+@@ -1129,6 +1130,9 @@
+ 	AppleCLCD *fb = (AppleCLCD *)owner;
+ 	uint64_t now = mach_absolute_time();
+ 	uint64_t count = ++fb->fVsyncCount;
++	if ((count % 600) == 0) {
++		IOLog("SWEETFB PROBE: pictures=%u count=%llu\n", sweet_fb_pictures, count);
++	}
+ #if defined(ARM64_BOARD_CONFIG_STARLTE)
+ 	uint64_t due = sweet_fb_tick_due != 0 && sweet_fb_tick_due <= now ? sweet_fb_tick_due : now;
+ 	__atomic_store_n(&sweet_fb_last_tick, due, __ATOMIC_RELEASE);
