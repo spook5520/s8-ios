@@ -103,20 +103,24 @@ def main():
             if not dry:
                 struct.pack_into("<I", d, off, nw)
             continue
-        # BL clobbers x30; the thunk returns to P+4 via RET.
-        assert 30 not in (rt, rn, rs), f"x30 used at {pva:#x}, cannot use BL thunk"
-        words = lse.stub_words(w, redzone=0, sp_extra=0, ret=True)
+        # B site -> thunk -> B back to P+4 (never BL): a BL clobbers x30, and a
+        # leaf function without a prologue saving x30 still needs it for its own
+        # ret (that is the firehose flush hang: x30 became P+4 and the last ret
+        # looped on the compare).
+        words = lse.stub_words(w, redzone=0, sp_extra=0, ret=False)
         assert words, f"cannot encode {w:08x} at {pva:#x}"
-        size = len(words) * 4
+        size = (len(words) + 1) * 4
         tva = kd_va + cur - kd_fo
         delta = tva - pva
-        assert -(1 << 27) <= delta < (1 << 27), "thunk out of BL range"
+        assert -(1 << 27) <= delta < (1 << 27), "thunk out of branch range"
         assert cur + size <= pool_end, "thunk pool exhausted"
-        print(f"  {name} {pva:#x}: {kind:5s} {w:08x} -> BL {tva:#x} ({size} B thunk)")
+        print(f"  {name} {pva:#x}: {kind:5s} {w:08x} -> B {tva:#x} ({size} B thunk)")
         if not dry:
-            struct.pack_into("<I", d, off, bl(delta))
+            struct.pack_into("<I", d, off, lse.b(delta))
             for k, tw in enumerate(words):
                 struct.pack_into("<I", d, cur + k * 4, tw)
+            struct.pack_into("<I", d, cur + len(words) * 4,
+                             lse.b(pva + 4 - (tva + 4 * len(words))))
         cur += size
 
     # Post-check: no LSE site remains in any executable segment.
